@@ -32,6 +32,7 @@ been fixed in each game. It also comes with the release, under Help > Manual.
 - Fixes bugs in each game, such as the sunglasses in HorrorLand's museum that could leave you stuck.
 
 The launcher's options can put the videos and the allies back as they were in the originals.
+An [optional offline recipe](doc/restoring-sound.md) can prepare local sound effects and voices from the player's copy.
 
 ## Layout
 

@@ -33,6 +33,7 @@ HorrorLand came on two discs. Start with either, and you'll be asked for the oth
 ## The launcher
 
 - **Options** sets how the chosen game runs. Each game starts with the recommended settings.
+    - **Game > Use local sound replacements** is off by default. See `doc/restoring-sound.md` in the source tree to prepare WAVs from your own game files. Missing or damaged replacements leave the original sound in use.
 - **Theme** changes the launcher's colours to match the chosen game, or to the Windows 95 standard.
 - **Game > Desktop Icon** puts the chosen game on your desktop, or takes it off again. The icon starts the game directly.
 - **Remove** deletes the imported copy and its desktop icon. Your saved games are kept.
