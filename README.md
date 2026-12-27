@@ -1,5 +1,10 @@
 # ChaosBumps Engine
 
+> **Optional Windows movie playback**
+> [Prepare HD movies locally](doc/restoring-movies.md) from the discs you own. The original game
+> controls sound, timing and skips. See the [four-game fork](https://github.com/CodaLilitari/chaosbumps-engine/tree/combined/four-games)
+> for Small Soldiers and the other optional additions.
+
 Plays three DreamWorks Interactive games on Windows, macOS, and Linux, from your own copies of them. It comes with a
 launcher in the style of a Windows 95 game compilation, which adds the games from their discs, disc images, or folders.
 

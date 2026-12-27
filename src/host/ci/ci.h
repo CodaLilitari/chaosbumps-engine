@@ -76,6 +76,7 @@ void ci_stream_free(ci_stream *s);
 /* ci_smack.c: our smackw32.dll.  Interlaced cinematics are line-doubled unless the original look (every other
  * line black) is chosen: F9 switches, kept in settings.ini (%APPDATA%\ChaosBumps\ChaosIsland\) */
 void ci_video_settings_load(void);
+void ci_present_movie(const void *owner, const BYTE *rgb, DWORD width, DWORD height);
 /* the host's smackw32 struct: 0 = Chaos Island's (LastRect at +0x380), 1 = Attack of the Mutant's September 1996
    DLL (no FrameSize / SndSize: LastRect at +0x378) */
 extern int ci_smack_old_layout;
