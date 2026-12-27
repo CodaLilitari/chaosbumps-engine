@@ -62,6 +62,7 @@ static const struct option { int game, tab; const wchar_t *text; const char *key
     {CB_CI, 0, L"Low end graphics mode", "lowend", 1, 0},
     {CB_CI, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_CI, 1, L"Scroll the map with the arrow keys or W, A, S, and D", "keyscroll", 1, 1},
+    {CB_CI, 1, L"Unit groups (Ctrl + number to assign)", "groups", 1, 1},
     {CB_CI, 2, L"Enhanced AI", "enhancedai", 1, 1},
     {CB_MU, 0, L"Full screen (F11)", "fullscreen", 1, 1},
     {CB_MU, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},

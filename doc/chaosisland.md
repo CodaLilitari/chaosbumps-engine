@@ -552,3 +552,44 @@ Only the AI: speed, the level-data fixes, the voice and music fixes, and the Mis
 - **Checked:** the logs' patch lists differ by exactly those five (24 and 19), and Missions 1 and 12 run either way. No
   fight happened in those runs (up to 108 s), so the difference in a fight hasn't been seen side by side.
 - The test aids `CI_TEST_RAID` and `CI_TEST_THEFT` live in one of those hooks, so they do nothing with `enhancedai=0`.
+
+## Number keys and save slots
+
+The map view takes number keys through its own handler at `0x41D8F0`. The host wraps that vtable entry
+and leaves the original handler in place for the rest of the work. A modal page, a drag or typing in
+the game's command box takes priority.
+
+- **Ctrl + 0–9** replaces a slot with the selected team members and tame dinosaurs. Assigning an empty
+  selection clears the slot. **0–9** recalls it and **Shift + 0–9** adds it to the current selection.
+  An empty slot or a group with no surviving members leaves the current selection alone.
+- The host keeps object IDs. Each recall walks the current world's list and uses the game's own selection
+  calls for living, selectable allies. It never follows a pointer retained from an earlier assignment.
+- Loading a save from the map can reuse the same view. The constructor for the new world at `0x42BA20`
+  runs in both cases, so its list initialisation clears the slots. No group data goes into the save.
+  Turn off **Unit groups** in Controls or set `groups=0` to leave both original sites untouched.
+
+The writer numbers saves using `%03i`. The lister at `0x43BDC0` asks for `SAVEGAME.*` and reads the header
+of each match. A copied save named `SAVEGAME.bak` appeared as a second slot in the main menu and in
+Options. The host now skips folders and non-numeric suffixes in this search and during migration. At
+least three digits are required. This also leaves room for numbers above 999.
+
+### Repeating the checks
+
+1. Use a separate settings directory. Save a mission, close the game and copy `SAVEGAME.000` to
+   `SAVEGAME.bak`, `SAVEGAME.000.old` and `SAVEGAME.ldf`. Create a folder called `SAVEGAME.001`.
+   Check that only the numbered file appears in both Load screens. The backup files should stay unchanged.
+2. Select one person and press Ctrl + 1. Select another and press Ctrl + 2. Press 1, Shift + 2 and
+   Ctrl + 3. Select a third person. An unused slot keeps that selection. Press 3 and give one move
+   order. Both people from the first pair should move. Try typing `121` as a save name.
+3. Move someone away from the saved position. Reload the original slot in Options and resume. Check
+   that the person returns and the old number assignments no longer change selection. Repeat with
+   Unit groups off. No group key patches should be in the log.
+4. For a larger save test, open Direct Load and start Steve's Test Level. Hatch two eggs in the two
+   incubators, wait for the new units and make three groups of three dinosaurs. Give one group a move
+   order, scroll away, save, quit and load in a fresh process. Check the map and the moving units.
+
+On the tested English CD the last check kept six people and ten tame dinosaurs. A local diagnostic
+compared object IDs, types, positions and health in the world list. The three walking dinosaurs advanced.
+All other positions matched, every ID and type returned and everyone's health matched. This test did
+not reproduce the review's missing-unit report. The current selection can be part of the original save
+even though the number assignments are local to a world.
