@@ -57,6 +57,7 @@ static const struct option { int game, tab; const wchar_t *text; const char *key
     {CB_HL, 0, L"Smooth actor videos", "smoothactors", 1, 1},
     {CB_HL, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_HL, 1, L"Walk with W, A, S, and D as well as the arrow keys", "wasd", 1, 1},
+    {CB_HL, 2, L"Use local sound replacements", "restoredsound", 1, 0},
     {CB_CI, 0, L"Full screen (F11)", "fullscreen", 1, 1},
     {CB_CI, 0, L"Deinterlace videos (F9)", "interlaced", 0, 1},
     {CB_CI, 0, L"Low end graphics mode", "lowend", 1, 0},
@@ -64,9 +65,11 @@ static const struct option { int game, tab; const wchar_t *text; const char *key
     {CB_CI, 1, L"Scroll the map with the arrow keys or W, A, S, and D", "keyscroll", 1, 1},
     {CB_CI, 1, L"Unit groups (Ctrl + number to assign)", "groups", 1, 1},
     {CB_CI, 2, L"Enhanced AI", "enhancedai", 1, 1},
+    {CB_CI, 2, L"Use local sound replacements", "restoredsound", 1, 0},
     {CB_MU, 0, L"Full screen (F11)", "fullscreen", 1, 1},
     {CB_MU, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_MU, 1, L"Walk with W, A, S, and D as well as the arrow keys", "wasd", 1, 1},
+    {CB_MU, 2, L"Use local sound replacements", "restoredsound", 1, 0},
 };
 #define NOPTION ((int)(sizeof OPTION / sizeof OPTION[0]))
 

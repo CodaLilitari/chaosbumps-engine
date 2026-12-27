@@ -10,6 +10,7 @@
  * 10 ms after it.  ci_stream_* are queues of samples the host pushes (the Smacker videos' soundtracks).
  * Methods are in dsound.h slot order (DirectX 5); the ones not needed yet log "unimplemented". */
 #include "ci.h"
+#include "../../core/cb_soundfile.h"
 
 #include <mmsystem.h>
 #include <dsound.h>
@@ -31,7 +32,13 @@ static int dst(void)
 #define BLOCK 441                       /* frames per waveOut block: 10 ms */
 #define NBLOCKS 8
 
-typedef struct shared { LONG ref; BYTE *data; DWORD size; } shared;
+typedef struct shared {
+    LONG ref;
+    BYTE *data;
+    DWORD size, revision, crc;
+    int ready;
+    cb_soundfile wave;
+} shared;
 typedef struct dsbuf {
     void **vt;
     LONG ref;
@@ -64,7 +71,7 @@ static ci_stream *g_streams;
 static ds g_ds;
 static int g_up;
 static HWAVEOUT g_wo;
-static int g_mute;
+static int g_mute, g_restored;
 static HANDLE g_wav;
 static DWORD g_wav_bytes;
 static HWND g_coop;                     /* SetCooperativeLevel's window: its focus decides who is heard */
@@ -90,6 +97,7 @@ static int has_focus(void)
 void ci_audio_options(int mute, const char *wav)
 {
     g_mute = mute;
+    g_restored = ci_setting_get("restoredsound", 0) != 0;
     if (wav) {
         char full[MAX_PATH];
         GetFullPathNameA(wav, sizeof full, full, NULL);     /* the game changes folder */
@@ -136,14 +144,27 @@ static void mix_buf(dsbuf *b, float *out, int n)
 {
     DWORD frames = b->fmt.nBlockAlign ? b->sh->size / b->fmt.nBlockAlign : 0;
     if (!frames) { b->playing = 0; return; }
+    /* Leave all DirectSound timing in original frames, including seeks and pitch. */
+    const cb_soundfile *w = &b->sh->wave;
+    int use = w->pcm && !b->looping;
+    double scale = use ? (double)w->frames / frames : 1.0;
     double step = (double)(b->freq ? b->freq : b->fmt.nSamplesPerSec) / OUT_RATE;
     float g = db(b->vol), gl = g * (b->pan > 0 ? db(-b->pan) : 1.0f), gr = g * (b->pan < 0 ? db(b->pan) : 1.0f);
     for (int i = 0; i < n; i++) {
-        DWORD f0 = (DWORD)b->pos, f1 = f0 + 1;
-        if (f1 >= frames) f1 = b->looping ? 0 : f0;
-        float t = (float)(b->pos - f0), l0, r0, l1, r1;
-        sample_at(b, f0, &l0, &r0);
-        sample_at(b, f1, &l1, &r1);
+        double pos = b->pos * scale;
+        DWORD f0 = (DWORD)pos, f1 = f0 + 1;
+        float t = (float)(pos - f0), l0, r0, l1, r1;
+        if (use) {
+            DWORD ch = b->fmt.nChannels;
+            if (f0 >= w->frames) f0 = w->frames - 1;
+            if (f1 >= w->frames) f1 = f0;
+            l0 = w->pcm[f0 * ch] / 32768.0f; r0 = w->pcm[f0 * ch + ch - 1] / 32768.0f;
+            l1 = w->pcm[f1 * ch] / 32768.0f; r1 = w->pcm[f1 * ch + ch - 1] / 32768.0f;
+        } else {
+            if (f1 >= frames) f1 = b->looping ? 0 : f0;
+            sample_at(b, f0, &l0, &r0);
+            sample_at(b, f1, &l1, &r1);
+        }
         out[2 * i] += (l0 + (l1 - l0) * t) * gl;
         out[2 * i + 1] += (r0 + (r1 - r0) * t) * gr;
         b->pos += step;
@@ -331,7 +352,7 @@ static ULONG WINAPI b_Release(dsbuf *b)
     for (dsbuf **p = &g_bufs; *p; p = &(*p)->next)
         if (*p == b) { *p = b->next; break; }
     LeaveCriticalSection(&g_cs);
-    if (b->sh && !InterlockedDecrement(&b->sh->ref)) { free(b->sh->data); free(b->sh); }
+    if (b->sh && !InterlockedDecrement(&b->sh->ref)) { free(b->sh->wave.pcm); free(b->sh->data); free(b->sh); }
     free(b);
     return 0;
 }
@@ -383,10 +404,43 @@ static HRESULT WINAPI b_Lock(dsbuf *b, DWORD off, DWORD bytes, void **p1, DWORD 
     if (flags & DSBLOCK_ENTIREBUFFER) bytes = size;
     if (off >= size || bytes > size) return DSERR_INVALIDPARAM;
     if (dst()) lg("ds %p Lock %lu + %lu (size %lu) flags %#lx", (void *)b, (unsigned long)off, (unsigned long)bytes, (unsigned long)size, (unsigned long)flags);
+    if (g_restored) {
+        EnterCriticalSection(&g_cs);
+        b->sh->revision++;
+        b->sh->ready = 0;
+        free(b->sh->wave.pcm);
+        b->sh->wave.pcm = NULL;
+        LeaveCriticalSection(&g_cs);
+    }
     *p1 = b->sh->data + off;
     if (off + bytes <= size) { *n1 = bytes; if (p2) *p2 = NULL; if (n2) *n2 = 0; }
     else { *n1 = size - off; if (p2) *p2 = b->sh->data; if (n2) *n2 = bytes - (size - off); }
     return DS_OK;
+}
+
+/* Only complete, static sounds are candidates. A Lock on any duplicate
+ * invalidates the shared replacement. Streaming writes stay on the original. */
+static void use_soundfile(dsbuf *b)
+{
+    shared *s = b->sh;
+    char name[96], path[MAX_PATH + 128];
+    EnterCriticalSection(&g_cs);
+    if (!s->ready) { LeaveCriticalSection(&g_cs); return; }
+    s->ready = 0;
+    DWORD revision = s->revision, id = s->crc;
+    LeaveCriticalSection(&g_cs);
+
+    unsigned rate = b->fmt.nSamplesPerSec, ch = b->fmt.nChannels;
+    _snprintf(name, sizeof name, "Sound\\%08lx-%lu-%u-%u-%u.wav", (unsigned long)id, (unsigned long)s->size,
+              rate, b->fmt.wBitsPerSample, ch);
+    ci_settings_file(name, path, sizeof path);
+    cb_soundfile w = sound_load(path, id, frames_of(b), rate, ch);
+    if (w.pcm || g_trace || dst()) lg("dsound: %s %s", w.pcm ? "using" : "original for", name);
+
+    EnterCriticalSection(&g_cs);
+    if (revision == s->revision && !s->wave.pcm) s->wave = w;
+    else free(w.pcm);
+    LeaveCriticalSection(&g_cs);
 }
 
 static HRESULT WINAPI b_Play(dsbuf *b, DWORD r1, DWORD prio, DWORD flags)
@@ -394,6 +448,7 @@ static HRESULT WINAPI b_Play(dsbuf *b, DWORD r1, DWORD prio, DWORD flags)
     UNUSED(r1); UNUSED(prio);
     FIRST("Buffer::Play");
     if (b->primary) return DS_OK;
+    if (g_restored && !(flags & DSBPLAY_LOOPING)) use_soundfile(b);
     if (dst()) lg("ds %p Play flags %#lx (pos %.0f) from %p", (void *)b, (unsigned long)flags, b->pos, _ReturnAddress());
     EnterCriticalSection(&g_cs);
     b->playing = 1;
@@ -425,7 +480,22 @@ static HRESULT WINAPI b_SetVolume(dsbuf *b, LONG v) { b->vol = v > 0 ? 0 : v < -
 static HRESULT WINAPI b_SetPan(dsbuf *b, LONG v) { b->pan = v > 10000 ? 10000 : v < -10000 ? -10000 : v; return DS_OK; }
 static HRESULT WINAPI b_SetFrequency(dsbuf *b, DWORD v) { b->freq = v; return DS_OK; }
 static HRESULT WINAPI b_Stop(dsbuf *b) { if (dst()) lg("ds %p Stop", (void *)b); EnterCriticalSection(&g_cs); b->playing = 0; LeaveCriticalSection(&g_cs); return DS_OK; }
-static HRESULT WINAPI b_Unlock(dsbuf *b, void *p1, DWORD n1, void *p2, DWORD n2) { UNUSED(b); UNUSED(p1); UNUSED(n1); UNUSED(p2); UNUSED(n2); return DS_OK; }
+static HRESULT WINAPI b_Unlock(dsbuf *b, void *p1, DWORD n1, void *p2, DWORD n2)
+{
+    UNUSED(p2);
+    shared *s = b->sh;
+    unsigned ch = b->fmt.nChannels, bits = b->fmt.wBitsPerSample, rate = b->fmt.nSamplesPerSec;
+    if (g_restored && s && p1 == s->data && n1 == s->size && !n2 && b->fmt.wFormatTag == WAVE_FORMAT_PCM &&
+        (ch == 1 || ch == 2) && (bits == 8 || bits == 16) && b->fmt.nBlockAlign == ch * (bits / 8) &&
+        !(n1 % b->fmt.nBlockAlign) && rate >= 8000 && rate <= CB_SOUND_RATE && frames_of(b) <= rate * CB_SOUND_SECONDS) {
+        DWORD crc = sound_crc(s->data, s->size);
+        EnterCriticalSection(&g_cs);
+        s->crc = crc;
+        s->ready = 1;
+        LeaveCriticalSection(&g_cs);
+    }
+    return DS_OK;
+}
 static HRESULT WINAPI b_Restore(dsbuf *b) { UNUSED(b); return DS_OK; }
 
 static dsbuf *buf_new(void)

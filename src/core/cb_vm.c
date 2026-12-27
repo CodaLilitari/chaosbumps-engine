@@ -230,6 +230,8 @@ typedef struct cb_sound {
     size_t len;
     s64 rate;
     double gain;
+    s16 *replacement;
+    int tried;
     int playing, paused, loop, has_flag8;
     double flag8_at;
     u8 ring[STREAM_RING];
@@ -279,6 +281,7 @@ typedef struct cb_park {        /* what a menu parked (the lists of the level be
 
 struct cb_vm {
     cb_vm_open_fn open;
+    cb_vm_sound_fn load_sound;
     void *ctx;
     void (*log_fn)(void *, const char *);
     void *log_ctx;
@@ -1288,6 +1291,10 @@ static void sound_play(cb_vm *vm, cb_obj *o, s64 a1)
             snd_open(snd, vm->t, snd->data + from, snd->len - from, 0, (s64)(snd->len - from), 1);
         }
     } else if (!snd->loop) {
+        if (vm->load_sound && !snd->tried && snd->rate == 22050 && snd->len) {
+            snd->tried = 1;
+            snd->replacement = vm->load_sound(snd->data, snd->len);
+        }
         snd_open(snd, vm->t, snd->data + from, snd->len - from, 0, (s64)(snd->len - from), 0);
     } else {
         cb_seg *g = snd_open(snd, vm->t, snd->data, snd->len, 0, (s64)snd->len, 1);
@@ -2956,6 +2963,8 @@ static void load(cb_vm *vm, const char *name, int scroll)
 
 /* --- public ------------------------------------------------------------------------------------------------------------- */
 
+void cb_vm_set_sounds(cb_vm *vm, cb_vm_sound_fn fn) { vm->load_sound = fn; }
+
 cb_vm *cb_vm_new(cb_vm_open_fn open, void *ctx, double fps)
 {
     init_names();
@@ -2981,7 +2990,7 @@ void cb_vm_free(cb_vm *vm)
         cb_gvd_close(&o->g); free(o->file); blk_free(o->blk); free(o->hot.v); free(o->audio); free(o->astart); free(o);
     }
     for (cb_file *f = vm->grave, *nx; f; f = nx) { nx = f->next; cb_gsf_free(&f->g); free(f); }
-    for (int i = 0; i < vm->nsnds; i++) { free(vm->snds[i]->segs); free(vm->snds[i]); }
+    for (int i = 0; i < vm->nsnds; i++) { free(vm->snds[i]->replacement); free(vm->snds[i]->segs); free(vm->snds[i]); }
     free(vm->snds);
     for (int i = 0; i < vm->nblobs; i++) free(vm->blobs[i].p);
     free(vm->blobs); free(vm->queue); free(vm->carried.v);
@@ -3020,6 +3029,14 @@ static void mix_segs(cb_vm *vm, s64 i0, int n, int rate, double until, float *ac
             if (a < i0) a = i0;
             if (b > iend) b = iend;
             double step = s->rate / rate;
+            if (snd->replacement && !s->loop && s->src == snd->data && !s->off && s->srclen == snd->len) {
+                for (s64 i = a; i < b; i++) {
+                    s64 k = (s64)(((double)i - t0 * rate / 1000) * step * 2);
+                    if (k >= 0 && k < 2 * L && k < (s64)snd->len * 2)
+                        acc[i - i0] += (float)(snd->replacement[k] * (s->gain / 256.0));
+                }
+                continue;
+            }
             for (s64 i = a; i < b; i++) {
                 s64 k = (s64)(((double)i - t0 * rate / 1000) * step);
                 if (s->loop) { k %= L; if (k < 0) k += L; }
@@ -3119,7 +3136,7 @@ void cb_vm_mixed(cb_vm *vm, double t)
             }
         }
         if (snd->dead && !snd->nsegs) {
-            free(snd->segs); free(snd);
+            free(snd->replacement); free(snd->segs); free(snd);
             memmove(vm->snds + si, vm->snds + si + 1, (vm->nsnds - si - 1) * sizeof *vm->snds);
             vm->nsnds--;
         } else {

@@ -31,6 +31,10 @@ typedef struct cb_vm_input {
 } cb_vm_input;
 
 cb_vm *cb_vm_new(cb_vm_open_fn open, void *ctx, double fps);
+/* Optional mono one-shots. Input is 22050 Hz u8, result is malloc'd 44100 Hz
+ * s16 (two frames per input frame), or NULL to play the original. */
+typedef s16 *(*cb_vm_sound_fn)(const u8 *src, size_t frames);
+void cb_vm_set_sounds(cb_vm *vm, cb_vm_sound_fn fn);
 void cb_vm_free(cb_vm *vm);
 
 /* Log lines ("%8.0f ms  ..."), by default to stdout. */

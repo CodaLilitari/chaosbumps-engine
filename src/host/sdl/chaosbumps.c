@@ -19,7 +19,7 @@
  * For tests: --click X,Y@MS clicks there at that interpreter time (repeatable); --move X,Y@MS moves the
  * pointer; --key ESC|ENTER|BS|END|SPACE|C@MS presses a key; --256 starts in the
  * 256-colour look; --pan DX,FRAMES@MS pans DX a frame for FRAMES frames from that time; --dump DIR,MS saves
- * the screen as DIR/fTIME.bmp every MS; --raw OUT.s16 copies the sound sent to the device (16-bit mono 22050 Hz, no header). */
+ * the screen as DIR/fTIME.bmp every MS; --raw OUT.s16 copies the sound sent to the device (16-bit mono 22050 Hz, 44100 with local sounds, no header). */
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -40,6 +40,7 @@
 #include "cb_gsf.h"
 #include "cb_view.h"
 #include "cb_vm.h"
+#include "cb_soundfile.h"
 #include "cb_slots.h"
 #include "cb_video.h"
 #include "cb_maze.h"
@@ -51,7 +52,7 @@
 #define W CB_SCREEN_W
 #define H CB_SCREEN_H
 #define NCACHE 8
-#define RATE 22050
+static int mix_rate = 22050;
 #define HEADROOM 6.0
 
 typedef struct vslot {
@@ -423,6 +424,19 @@ static void render(app *a)
 static char save_dir[1024];
 static int set_fullscreen, set_mouselock = 1, set_fullcolour = 1, set_smoothactors = 1, set_wasd = 1;   /* the defaults */
 
+static int set_restored;
+
+static s16 *local_sound(const u8 *src, size_t frames)
+{
+    if (!src || !frames || frames > 22050 * CB_SOUND_SECONDS) return NULL;
+    char path[1152];
+    unsigned id = sound_crc(src, frames);
+    snprintf(path, sizeof path, "%sSound/%08x-%u-22050-8-1.wav", save_dir, id, (unsigned)frames);
+    cb_soundfile w = sound_load(path, id, (unsigned)frames, 22050, 1);
+    if (w.pcm) SDL_Log("using local sound %08x (%u frames)", id, w.frames);
+    return w.pcm;
+}
+
 static void settings_load(void)
 {
     char path[1100], line[128];
@@ -434,6 +448,7 @@ static void settings_load(void)
         if (!SDL_strncasecmp(line, "mouselock=", 10)) set_mouselock = atoi(line + 10) != 0;
         if (!SDL_strncasecmp(line, "fullcolour=", 11)) set_fullcolour = atoi(line + 11) != 0;
         if (!SDL_strncasecmp(line, "smoothactors=", 13)) set_smoothactors = atoi(line + 13) != 0;
+        if (!SDL_strncasecmp(line, "restoredsound=", 14)) set_restored = atoi(line + 14) != 0;
         if (!SDL_strncasecmp(line, "wasd=", 5)) set_wasd = atoi(line + 5) != 0;
     }
     fclose(f);
@@ -447,6 +462,7 @@ static void settings_save(void)
     if (!f) return;
     fprintf(f, "fullscreen=%d\nmouselock=%d\nfullcolour=%d\nsmoothactors=%d\nwasd=%d\n", set_fullscreen, set_mouselock,
             set_fullcolour, set_smoothactors, set_wasd);
+    if (set_restored) fputs("restoredsound=1\n", f);
     fclose(f);
 }
 
@@ -596,23 +612,23 @@ static void pace(app *a, double vm_t)
 static void send_audio(app *a, int n)
 {
     if (!a->audio) return;
-    int late = SDL_GetAudioStreamQueued(a->audio) * 500 / RATE;     /* ms not yet played */
+    int late = SDL_GetAudioStreamQueued(a->audio) * 500 / mix_rate;     /* ms not yet played */
     if (late > 90) a->late = 1;
     else if (late <= 45) a->late = 0;
     if (a->late) return;
     if (late == 0) {                                    /* ran dry (or the start): a little slack first */
-        static const s16 quiet[RATE * 3 / 100] = {0};
+        static const s16 quiet[CB_SOUND_RATE * 3 / 100] = {0};
         a->dry++;
-        SDL_PutAudioStreamData(a->audio, quiet, sizeof quiet);
+        SDL_PutAudioStreamData(a->audio, quiet, mix_rate * 3 / 100 * (int)sizeof *quiet);
     }
     SDL_PutAudioStreamData(a->audio, a->pcm, n * (int)sizeof *a->pcm);
 }
 
 static void mix_to(app *a, double vm_t)
 {
-    s64 target = (s64)(vm_t * RATE / 1000);
+    s64 target = (s64)(vm_t * mix_rate / 1000);
     if (target < a->mixed) a->mixed = target;              /* the clock started again (a new scene chain) */
-    if (target - a->mixed > RATE) a->mixed = target - RATE; /* a long stall: no more than a second of catch-up */
+    if (target - a->mixed > mix_rate) a->mixed = target - mix_rate; /* a long stall: no more than a second of catch-up */
     int n = (int)(target - a->mixed);
     if (n > 0) {
         if (n > a->bufcap) {
@@ -622,13 +638,13 @@ static void mix_to(app *a, double vm_t)
             if (!a->acc || !a->pcm) abort();
         }
         memset(a->acc, 0, n * sizeof *a->acc);
-        cb_vm_mix(a->vm, a->mixed, n, RATE, vm_t, a->acc);
+        cb_vm_mix(a->vm, a->mixed, n, mix_rate, vm_t, a->acc);
         cb_mix_out(a->acc, n, HEADROOM, a->pcm);
         send_audio(a, n);
         if (a->raw) { fwrite(a->pcm, 2, n, a->raw); fflush(a->raw); }
         a->mixed = target;
     }
-    cb_vm_mixed(a->vm, (double)a->mixed * 1000 / RATE);
+    cb_vm_mixed(a->vm, (double)a->mixed * 1000 / mix_rate);
 }
 
 /* gb.exe moved the mouse (SetCursorPos: between scenes, during pans): so do we, if it's over our window */
@@ -649,7 +665,7 @@ static void stall(app *a, double vm_t)
     static double next = 2000, say = 500;
     if (!a->stall) return;
     if (vm_t >= say) {
-        SDL_Log("%8.0f ms  %d ms of sound waiting, ran dry %d times", vm_t, a->audio ? SDL_GetAudioStreamQueued(a->audio) * 500 / RATE : 0, a->dry);
+        SDL_Log("%8.0f ms  %d ms of sound waiting, ran dry %d times", vm_t, a->audio ? SDL_GetAudioStreamQueued(a->audio) * 500 / mix_rate : 0, a->dry);
         say = vm_t + 500;
     }
     if (vm_t >= next) { SDL_Delay((Uint32)a->stall); next = vm_t + 2000; }
@@ -704,7 +720,7 @@ static void result(app *a, int r)
 
 /* --- the 3D mazes (src/core/cb_maze.c) ---------------------------------------------------------------------- */
 
-typedef struct { u8 *d; size_t n, pos; float gain; int loop; } voice;
+typedef struct { u8 *d; size_t n, pos; float gain; int loop; const s16 *pcm; } voice;
 
 static float ds_gain(int vol) { return (float)pow(10.0, vol / 2000.0); }  /* DirectSound volume, 1/100 dB */
 
@@ -718,13 +734,15 @@ static void maze_audio(app *a, voice *v, int *nv, int n, s64 *scene_i)
         if (!a->acc || !a->pcm) abort();
     }
     memset(a->acc, 0, n * sizeof *a->acc);
-    cb_vm_mix_once(a->vm, *scene_i, n, RATE, (double)(*scene_i + n) * 1000 / RATE, a->acc);
+    cb_vm_mix_once(a->vm, *scene_i, n, mix_rate, (double)(*scene_i + n) * 1000 / mix_rate, a->acc);
     *scene_i += n;
     for (int k = 0; k < *nv;) {
         voice *s = &v[k];
         for (int i = 0; i < n && s->n; i++) {
             if (s->pos >= s->n) { if (!s->loop) break; s->pos = 0; }
-            a->acc[i] += (float)((int)s->d[s->pos++] - 128) * s->gain;
+            float sample = s->pcm ? s->pcm[s->pos] / 256.0f : (float)((int)s->d[s->pos / (mix_rate / 22050)] - 128);
+            a->acc[i] += sample * s->gain;
+            s->pos++;
         }
         if (!s->loop && s->pos >= s->n) v[k] = v[--*nv];
         else k++;
@@ -765,14 +783,17 @@ static int run_maze(app *a)
     }
     SDL_Log("maze %s, drop %d%s", name, drop, won ? " (won before)" : "");
     u8 *snd[CB_MS_COUNT] = {0};
+    s16 *pcm[CB_MS_COUNT] = {0};
     size_t sndn[CB_MS_COUNT] = {0};
     for (int i = 1; i < CB_MS_COUNT; i++)
         snd[i] = open_file(a, CB_FILE_PCM, cb_maze_sound_names[i], &sndn[i], real, sizeof real);
+    if (mix_rate == CB_SOUND_RATE)
+        for (int i = 1; i < CB_MS_COUNT; i++) pcm[i] = local_sound(snd[i], sndn[i]);
     size_t musn = 0;
     u8 *mus = open_file(a, CB_FILE_PCM, mummy ? "mazemummy.pcm" : "maze.pcm", &musn, real, sizeof real);
     voice v[16];
     int nv = 0;
-    if (mus) v[nv++] = (voice){mus, musn, 0, ds_gain(-500), 1};     /* 0x408780 fades it in to -5 dB */
+    if (mus) v[nv++] = (voice){mus, musn * (mix_rate / 22050), 0, ds_gain(-500), 1, NULL};     /* 0x408780 fades it in to -5 dB */
     static u8 pix[W * H];
     u8 pal[768];
     warp_to(a, 320, 240);                                   /* SetCursorPos(320, 240) */
@@ -791,7 +812,7 @@ static int run_maze(app *a)
             SDL_Event ev;
             while (SDL_PollEvent(&ev)) { if (ev.type == SDL_EVENT_QUIT) a->quit = 1; else window_event(a, &ev); }
             present(a);
-            maze_audio(a, none, &nnone, RATE / 15, &scene_i);
+            maze_audio(a, none, &nnone, mix_rate / 15, &scene_i);
             next += SDL_NS_PER_SECOND / 15;
             Uint64 now = SDL_GetTicksNS();
             if (next > now) SDL_DelayNS(next - now);
@@ -839,7 +860,7 @@ static int run_maze(app *a)
             if (s == CB_MS_MUSIC_STOP) {
                 for (int k = 0; k < nv;) if (v[k].loop) v[k] = v[--nv]; else k++;
             } else if (s > 0 && s < CB_MS_COUNT && snd[s] && nv < 16)
-                v[nv++] = (voice){snd[s], sndn[s], 0, ds_gain(fx[i].volume), 0};
+                v[nv++] = (voice){snd[s], sndn[s] * (mix_rate / 22050), 0, ds_gain(fx[i].volume), 0, pcm[s]};
         }
         if (cb_maze_recentre(m)) warp_to(a, 320, 240);
         memset(pix, 0, sizeof pix);
@@ -856,7 +877,7 @@ static int run_maze(app *a)
             if (s) { SDL_SaveBMP(s, path); SDL_DestroySurface(s); }
         }
         frame++;
-        maze_audio(a, v, &nv, RATE / 15, &scene_i);
+        maze_audio(a, v, &nv, mix_rate / 15, &scene_i);
         next += SDL_NS_PER_SECOND / 15;                      /* 0x422730 sleeps out 67 ms a frame */
         Uint64 now = SDL_GetTicksNS();
         if (next > now) SDL_DelayNS(next - now);
@@ -868,7 +889,7 @@ static int run_maze(app *a)
         size_t left = 0;
         for (int k = 0; k < nv; k++)
             if (!v[k].loop && v[k].n - v[k].pos > left) left = v[k].n - v[k].pos;
-        int fade = 8, frames = (int)((left + RATE / 15 - 1) / (RATE / 15));
+        int fade = 8, frames = (int)((left + mix_rate / 15 - 1) / (mix_rate / 15));
         if (frames > 75) frames = 75;
         frames += fade;
         for (int f = 0; f < frames && !a->quit; f++) {
@@ -881,7 +902,7 @@ static int run_maze(app *a)
                 a->screen[i] = (u32)(c[0] * g) << 16 | (u32)(c[1] * g) << 8 | (u32)(c[2] * g);
             }
             present(a);
-            maze_audio(a, v, &nv, RATE / 15, &scene_i);
+            maze_audio(a, v, &nv, mix_rate / 15, &scene_i);
             next += SDL_NS_PER_SECOND / 15;
             Uint64 now = SDL_GetTicksNS();
             if (next > now) SDL_DelayNS(next - now);
@@ -894,7 +915,7 @@ static int run_maze(app *a)
             "caught" : "quit", exitno, tokens, w ? "won" : "not won");
     cb_maze_free(m);
     free(tex); free(maz); free(mus);
-    for (int i = 1; i < CB_MS_COUNT; i++) free(snd[i]);
+    for (int i = 1; i < CB_MS_COUNT; i++) { free(pcm[i]); free(snd[i]); }
     a->real0 = SDL_GetTicksNS();                            /* the scenes' clock carries on from here */
     { cb_vm_view hv; cb_vm_view_info(a->vm, &hv); a->vm0 = hv.t; }
     return cb_vm_maze_end(a->vm, exitno, w, tokens);
@@ -954,7 +975,7 @@ int main(int argc, char **argv)
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");    /* half the usual wait */
 #endif
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, RATE};
+        SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, mix_rate};
         a.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
         if (a.audio) SDL_ResumeAudioStreamDevice(a.audio);
     }
@@ -1033,6 +1054,13 @@ int main(int argc, char **argv)
         if (pref) { snprintf(save_dir, sizeof save_dir, "%s", pref); SDL_free(pref); }
     }
     settings_load();
+    if (set_restored && save_dir[0]) {
+        SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, CB_SOUND_RATE};
+        if (!a.audio || SDL_SetAudioStreamFormat(a.audio, &spec, NULL)) {
+            mix_rate = CB_SOUND_RATE;
+            cb_vm_set_sounds(a.vm, local_sound);
+        } else SDL_Log("cannot set local sound rate: %s", SDL_GetError());
+    }
     if (!set_fullcolour) a.colour256 = 1;             /* --256 and --sharp are for one run, not remembered */
     if (!set_smoothactors) a.sharp = 1;
     if (want_full < 0) want_full = set_fullscreen;    /* as it was left last time */
