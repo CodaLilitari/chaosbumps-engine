@@ -754,10 +754,32 @@ static DWORD WINAPI input_thread(void *arg)
 static char live_frame[MAX_PATH];
 static volatile LONG live_keys[256];
 
+/* Let an RTS see a marquee selection over several ticks. This affects the
+ * test window's messages and simulated key state only. */
+static void playtest_drag(int x, int y, int end_x, int end_y)
+{
+    HWND w = g_hwnd;
+    g_fx = x; g_fy = y; g_fake = 1;
+    PostMessageA(w, WM_MOUSEMOVE, 0, client_of(x, y));
+    Sleep(60);
+    LONG was = InterlockedExchange(&live_keys[VK_LBUTTON], 1);
+    PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, client_of(x, y));
+    Sleep(70);
+    for (int i = 1; i <= 8; i++) {
+        g_fx = x + (end_x - x) * i / 8;
+        g_fy = y + (end_y - y) * i / 8;
+        PostMessageA(w, WM_MOUSEMOVE, MK_LBUTTON, client_of(g_fx, g_fy));
+        Sleep(30);
+    }
+    InterlockedExchange(&live_keys[VK_LBUTTON], was);
+    PostMessageA(w, WM_LBUTTONUP, 0, client_of(end_x, end_y));
+    lg("test: drag %d,%d to %d,%d", x, y, end_x, end_y);
+}
+
 static int playtest_action(const char *line)
 {
     char op[16], tail;
-    int x, y;
+    int x, y, end_x, end_y;
     test_input e = {0};
     if (!strcmp(line, "frame")) {
         EnterCriticalSection(&g_cs);
@@ -765,6 +787,12 @@ static int playtest_action(const char *line)
         if (ok) ok = save_bmp(live_frame, g_dd->primary, g_dd->dpal);
         LeaveCriticalSection(&g_cs);
         return ok;
+    }
+    if (!ci_mouse_relative && sscanf(line, "drag %4d %4d %4d %4d %c", &x, &y, &end_x, &end_y, &tail) == 4) {
+        if ((unsigned)x >= CI_W || (unsigned)y >= CI_H ||
+            (unsigned)end_x >= CI_W || (unsigned)end_y >= CI_H) return 0;
+        playtest_drag(x, y, end_x, end_y);
+        return 1;
     }
     /* Mutant polls keys to skip films, reads repeated key messages when
      * walking, and measures turns as deltas from its own centre point. */

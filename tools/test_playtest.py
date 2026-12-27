@@ -86,6 +86,27 @@ class Playtest(unittest.TestCase):
         self.assertEqual(server.commands(batch), [("hold 16", 200), ("click 639 0", 50),
                                                  ("release 16", 200), ("hover 0 479", 200)])
 
+    def test_drag(self):
+        action = {"type": "drag", "x": 636, "y": 477, "end_x": 0, "end_y": 2}
+        server.validate(action, server.ACTION)
+        for game in ("ci", "ss"):
+            self.assertEqual(server.commands([action], game), [("drag 636 477 0 2", 200)])
+            waits = [{"type": "wait", "wait_ms": 10000}] * 2
+            self.assertEqual(len(server.commands(waits + [dict(action, wait_ms=9630)], game)), 3)
+            with self.assertRaises(ValueError):
+                server.commands(waits + [dict(action, wait_ms=9631)], game)
+        for game in ("mu", "hl"):
+            with self.assertRaises(ValueError):
+                server.commands([action], game)
+        for invalid in (dict(action, end_x=-1), dict(action, end_x=640),
+                        dict(action, end_y=480), dict(action, x=True)):
+            with self.assertRaises(ValueError):
+                server.validate(invalid, server.ACTION)
+        with self.assertRaises(ValueError):
+            server.commands([{"type": "drag", "x": 1, "y": 20}])
+        with self.assertRaises(ValueError):
+            server.commands([dict(action, type="click")])
+
     def test_indexed(self):
         data = chunks(server.png(frame(8)))
         self.assertEqual(data[b"PLTE"][3:6], bytes((123, 9, 7)))
@@ -119,6 +140,8 @@ class Playtest(unittest.TestCase):
             self.assertEqual("right" in allowed, kind != "hl")
             self.assertEqual("move" in allowed, kind == "mu")
             self.assertEqual("dx" in item["properties"], kind == "mu")
+            self.assertEqual("drag" in allowed, kind in ("ci", "ss"))
+            self.assertEqual("end_y" in item["properties"], kind in ("ci", "ss"))
         hl = Path("chaosbumps.exe")
         scene = server.Session(hl, game, work, "bb310.gsf")
         self.assertEqual(scene.launch_args()[2:], ["bb310.gsf", "--windowed", "--saves", work,

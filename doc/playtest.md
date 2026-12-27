@@ -4,6 +4,9 @@ Use this to check what happened after an input, then choose the next one. It use
 the same game coordinates and primary surface as [the timed tests](chaosisland.md#test-aids-cihost).
 Ordinary launches never open a control channel.
 
+Build from this branch to get all four hosts. The earlier upstream Chaos
+Island playtest host needs the fork's input changes to support `drag`.
+
 ## Start a session
 
 Import your game as usual. Build the host from this branch. The Python 3.10+
@@ -71,6 +74,7 @@ the selection box without the pointer covering it, call `playtest_step` with
 | Action | Fields | Effect |
 |---|---|---|
 | `hover`, `click`, `right`, `double` | `x` 0–639, `y` 0–479 | Move the test pointer and optionally click. The origin is the top left. |
+| `drag` (Chaos Island and Small Soldiers) | `x`, `y`, `end_x`, `end_y` | Hold the left button from one corner of a selection box to the other. Both corners use the same game coordinates. |
 | `key` | `vk` 1–255 | Post key down and up. Escape is 27. |
 | `hold`, `release` | `vk` 1–255 | Change the state the game polls, without posting a key. Release every held key after using it. |
 | `blur`, `focus` | | Simulate loss and return of focus, as in `--unfocus`. |
@@ -79,8 +83,29 @@ the selection box without the pointer covering it, call `playtest_step` with
 | `move` (Mutant) | `dx` −320–320, `dy` −240–240 | Send a raw mouse delta from the centre of the 3D view. |
 
 Every action also accepts a delay afterward (`wait_ms`, default 200, up to
-10,000 per action and 30,000 total including presses). A batch is checked before sending any
+10,000 per action). The 30,000 ms batch limit counts these delays, key
+press durations and 370 ms per drag. A batch is checked before sending any
 input. The game can still exit partway through a batch.
+
+### Selecting a group
+
+In Chaos Island's first Easy mission, with the camera still at the landing
+site, try the following `playtest_step`. Check for a green bar under each of
+the three people before sending a movement order.
+
+```json
+{
+  "actions": [
+    {"type": "drag", "x": 60, "y": 128, "end_x": 401, "end_y": 340, "wait_ms": 400},
+    {"type": "hover", "x": 547, "y": 410}
+  ]
+}
+```
+
+For Small Soldiers, use the same action with a box around the squad. For
+example, `{"type": "drag", "x": 324, "y": 189, "end_x": 460, "end_y": 354}`
+selects units in the lower right of the play area. Adjust the corners if the
+squad has moved. The direct host command is `drag 324 189 460 354`.
 
 ### The Goosebumps games
 
