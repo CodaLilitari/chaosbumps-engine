@@ -1712,7 +1712,7 @@ int main(int argc, char **argv)
     const char *dir = NULL, *wav = NULL;
     int mute = 0, stats = 0, frame_ms = 0;
     DWORD run_for = 0;
-    const char *record = NULL;
+    const char *record = NULL, *playtest = NULL;
     static struct { char name[64]; DWORD v; } preset[16];
     int npreset = 0;
     int i = 1;
@@ -1721,6 +1721,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--trace")) g_trace = 1;
         else if (!strcmp(argv[i], "--mute")) mute = 1;
         else if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
+        else if (!strcmp(argv[i], "--playtest") && i + 1 < argc) playtest = argv[++i];
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) {
             char *c = strchr(argv[++i], ':');
             if (!c) { fprintf(stderr, "--shot MS:FILE\n"); return 2; }
@@ -1788,6 +1789,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--")) { i++; break; }
         else if (argv[i][0] == '-') { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
         else dir = argv[i];
+    }
+    if (playtest && !ci_playtest(playtest)) {
+        fprintf(stderr, "Use --playtest FRAME.bmp without timed input.\n");
+        return 2;
     }
     ci_audio_options(mute, wav);
     if (!dir) {                     /* default: the project's .tmp\work\ci, found from build\x86\ (any current folder) */
