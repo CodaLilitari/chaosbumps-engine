@@ -208,11 +208,10 @@ the cause. They stay, as they're right for DirectDraw.
 
 ### Test aids (cihost)
 
-For input and game frames on demand, see [Interactive playtests and MCP](playtest.md).
-
 | Option | What it does |
 |---|---|
 | `--stats` | Every 10 s, the busiest imports and the DirectDraw calls, as calls a second |
+| `--playtest FRAME.bmp` | Input and game frames on demand over redirected stdin (below) |
 | `--click MS:X,Y`, `--key MS:VK` | Scripted input in game pixels. From the first one on, the game's GetCursorPos sees the scripted pointer |
 | `--unfocus FROM:TO` | Posts WM_ACTIVATE / WM_ACTIVATEAPP and makes the mixer see no focus |
 | `--dclick MS:X,Y` | A double click (down, up, WM_LBUTTONDBLCLK, up): the game's list boxes start on a double click |
@@ -232,6 +231,28 @@ For input and game frames on demand, see [Interactive playtests and MCP](playtes
 | `--shot` | Also writes `PATH.back1.bmp`, `PATH.back2.bmp` |
 | `--fps N`, `--reg NAME=N`, `--record FILE.mp4`, `--for MS` | Frame cap, registry preset, 60 Hz screen video via ffmpeg, clean end (see "Trial at 30 fps") |
 | `--settings DIR` | `registry.reg` and `settings.ini` in DIR, not in %APPDATA% (always use it in test runs) |
+
+For an interactive test, make an empty test directory and run
+`cihost --playtest FRAME.bmp --mute --settings TESTDIR --logs TESTDIR DATADIR`
+with stdin and stderr piped. Use the same DATADIR as usual. Keep the frame and test saves
+outside the game directory. Don't combine this with timed input.
+
+Wait for `playtest ready` on stderr, then send one line at a time on stdin:
+
+- `frame` writes the current primary surface to FRAME.bmp. If there's no picture yet, wait and try again.
+- `hover X Y`, `click X Y`, `right X Y`, `double X Y` move the test pointer and optionally click.
+  X is 0-639, Y is 0-479, from the top left.
+- `key VK` posts key down and up. `hold VK` and `release VK` set the key state the game polls.
+  VK is a decimal virtual-key code (1-255). For Direct Load at the menu, hold 16, 17 and 81,
+  send `key 87`, then release the three held keys.
+- `blur` and `focus` simulate losing and regaining focus, as in `--unfocus`.
+- `close` or EOF asks the game to close and ends the input loop.
+
+Each command except close replies on stderr with `playtest ok MS` or `playtest error MS`,
+with MS the elapsed milliseconds. Acknowledgement means the input was sent. The game keeps
+running, so allow time for the result before asking for a frame. For example, near the start
+of the first Easy mission, send `click 159 223`, then `hover 294 269` to uncover Ian and
+`frame` to check his selection box.
 
 Route to the game world (timings from the host's start; scripted runs sometimes slip, so check the shots):
 
