@@ -20,6 +20,7 @@ Use the actual paths and capitalisation on your machine. On macOS and Linux, loo
 | Game | Input under Games | Selection | Output under settings |
 | --- | --- | --- | --- |
 | Chaos Island | `ChaosIsland/data/disk1.cfs`, `disk2.cfs` | `--bank generic.ast`, `--bank level1.ast` or a named AUD | `ChaosIsland` |
+| Small Soldiers | `SmallSoldiers/data/HD.CFS`, `CD.CFS`, `LEVELS.CFS`, `CANIMS.CFS` | `--bank generic.ast`, `--bank level1.ast` or a named AUD | `SmallSoldiers` |
 | Attack of the Mutant | `Mutant/SETUP/goose2.exe` | Embedded PCM WAV resources, read as data | `Mutant` |
 | Escape from HorrorLand | `HorrorLand/data/disk1.cfs` or `disk2.cfs` | Maze effects by default. Select a scene explicitly with e.g. `--bank options.gsf` | `HorrorLand` |
 
