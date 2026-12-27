@@ -10,13 +10,17 @@ import playtest_mcp as server
 
 
 def frame(depth):
-    off = 1078 if depth == 8 else 66
+    off = {8: 1078, 16: 66, 24: 54}[depth]
     size = off + 640 * 480 * (depth // 8)
     b = bytearray(size)
-    struct.pack_into("<2sI4xIIiiHHI", b, 0, b"BM", size, off, 40, 640, -480, 1, depth, int(depth == 16) * 3)
+    struct.pack_into("<2sI4xIIiiHHI", b, 0, b"BM", size, off, 40, 640,
+                     480 if depth == 24 else -480, 1, depth, int(depth == 16) * 3)
     if depth == 8:
         b[58:62] = bytes((7, 9, 123, 0))
         b[off] = 1
+    elif depth == 24:
+        b[off:off + 3] = bytes((0, 0, 255))
+        b[-1920:-1917] = bytes((192, 0, 0))
     else:
         struct.pack_into("<IIIHHH", b, 54, 0xf800, 0x7e0, 31, 0xf800, 0x7e0, 31)
     return bytes(b)
@@ -47,7 +51,7 @@ class Playtest(unittest.TestCase):
         for v in server.VERSIONS:
             self.assertEqual(self.ask("initialize", protocolVersion=v)["result"]["protocolVersion"], v)
         self.assertEqual(self.ask("ping")["result"], {})
-        self.assertEqual(self.ask("tools/list")["result"]["tools"], server.TOOLS)
+        self.assertEqual(self.ask("tools/list")["result"]["tools"], self.session.tools())
         self.assertEqual(self.ask("unknown")["error"]["code"], -32601)
 
     def test_no_ambient_game_control(self):
@@ -94,6 +98,58 @@ class Playtest(unittest.TestCase):
         pixels = zlib.decompress(data[b"IDAT"])
         self.assertEqual(len(pixels), 1921 * 480)
         self.assertEqual(pixels[:10], b"\0\xff\0\0\0\xff\0\0\0\xff")
+
+    def test_sdl(self):
+        data = chunks(server.png(frame(24)))
+        pixels = zlib.decompress(data[b"IDAT"])
+        self.assertEqual(len(pixels), 1921 * 480)
+        self.assertEqual(pixels[:4], bytes((0, 0, 0, 192)))
+        self.assertEqual(pixels[-1921:-1917], bytes((0, 255, 0, 0)))
+
+    def test_title_configuration(self):
+        game, work = Path("Example"), Path("Tests")
+        for exe, kind in (("cihost", "ci"), ("sshost", "ss"), ("MUHost", "mu"), ("chaosbumps", "hl")):
+            s = server.Session(Path(exe + ".exe"), game, work)
+            self.assertEqual(s.kind, kind)
+            self.assertIn(work, s.launch_args())
+            self.assertIn(work / "frame.bmp", s.launch_args())
+            step = next(t for t in s.tools() if t["name"] == "playtest_step")
+            item = step["inputSchema"]["properties"]["actions"]["items"]
+            allowed = item["properties"]["type"]["enum"]
+            self.assertEqual("right" in allowed, kind != "hl")
+            self.assertEqual("move" in allowed, kind == "mu")
+            self.assertEqual("dx" in item["properties"], kind == "mu")
+        hl = Path("chaosbumps.exe")
+        scene = server.Session(hl, game, work, "bb310.gsf")
+        self.assertEqual(scene.launch_args()[2:], ["bb310.gsf", "--windowed", "--saves", work,
+                                                   "--playtest", work / "frame.bmp"])
+        for value in ("../x.gsf", "D:/file.gsf", "--test.gsf", "demo.gvd", ""):
+            with self.assertRaises(ValueError):
+                server.Session(hl, game, work, value)
+        with self.assertRaises(ValueError):
+            server.Session(Path("cihost.exe"), game, work, "bb310.gsf")
+
+    def test_mutant(self):
+        press = {"type": "press", "vk": 38, "duration_ms": 1200}
+        turn = {"type": "move", "dx": -70, "dy": 10}
+        self.assertEqual(server.commands([press, turn], "mu"), [("press 38 1200", 200), ("move -70 10", 200)])
+        for item in (dict(press, duration_ms=2001), dict(turn, dx=-321), dict(turn, dy=241)):
+            with self.assertRaises(ValueError):
+                server.validate(item, server.ACTION)
+        for other in ("ci", "ss", "hl"):
+            for item in (press, turn):
+                with self.assertRaises(ValueError):
+                    server.commands([item], other)
+        with self.assertRaises(ValueError):
+            server.commands([press] * 24, "mu")
+
+    def test_horrorland(self):
+        for action in ({"type": "double", "x": 1, "y": 1}, {"type": "focus"},
+                       {"type": "hold", "vk": 17}, {"type": "key", "vk": 255}):
+            with self.assertRaises(ValueError):
+                server.commands([{"type": "key", "vk": 27}, action], "hl")
+        self.assertEqual(server.commands([{"type": "hold", "vk": 37}, {"type": "release", "vk": 37}],
+                                         "hl"), [("hold 37", 200), ("release 37", 200)])
 
     def test_bad_frame(self):
         b = frame(16)

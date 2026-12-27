@@ -16,6 +16,7 @@
  * scenes run at a fixed 30 fps on the interpreter's clock (doc/formats.md, the frame-rate decision).  Sound
  * is mixed as the original's DirectSound did, 6 dB quieter with a soft limiter (the headroom decision).
  * --icon FILE.ico is the window's icon (the launcher passes the game's).
+ * --playtest FRAME.bmp with --saves DIR: live controls on redirected stdin (doc/playtest.md).
  * For tests: --click X,Y@MS clicks there at that interpreter time (repeatable); --move X,Y@MS moves the
  * pointer; --key ESC|ENTER|BS|END|SPACE|C@MS presses a key; --256 starts in the
  * 256-colour look; --pan DX,FRAMES@MS pans DX a frame for FRAMES frames from that time; --dump DIR,MS saves
@@ -102,6 +103,10 @@ typedef struct app {
     int bufcap;
     int stall, late, dry;                            /* --stall; the sound has fallen behind (send_audio) */
     FILE *raw;                  /* --raw: a copy of what goes to the device (tests) */
+    const char *playtest;        /* --playtest FRAME.bmp, private redirected stdin */
+    bool held[SDL_SCANCODE_COUNT];
+    int in_maze;
+    cb_maze_input maze_input;
     int maze_pending;           /* the interpreter stopped at a 3D maze */
     const char *maze_keys;      /* --maze-keys (tests): one frame per letter, as cbtool maze */
     const char *maze_at;        /* --maze-at X,Y,A (tests): where the maze starts, as cbtool maze --at */
@@ -470,6 +475,7 @@ static void mouse_lock_update(app *a)
 /* the window events and keys both loops share: F11 / Alt+Enter full screen, F10 mouse lock */
 static int window_event(app *a, const SDL_Event *ev)
 {
+    if (a->playtest) return 1;
     if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat) {
         SDL_Keycode k = ev->key.key;
         if (k == SDLK_F11 || (k == SDLK_RETURN && (ev->key.mod & SDL_KMOD_ALT))) {
@@ -490,12 +496,15 @@ static int window_event(app *a, const SDL_Event *ev)
     return 0;
 }
 
+static void playtest_frame(app *a);
+
 static void present(app *a)
 {
     SDL_UpdateTexture(a->tex, NULL, a->screen, W * 4);
     SDL_RenderClear(a->ren);
     SDL_RenderTexture(a->ren, a->tex, NULL, NULL);
     SDL_RenderPresent(a->ren);
+    if (a->playtest) playtest_frame(a);
 }
 
 /* --- input ------------------------------------------------------------------------------------------------- */
@@ -516,6 +525,13 @@ static void queue_input(app *a, int kind, int x, int y)
     cb_vm_input *e = &a->inq[a->ninq++];
     memset(e, 0, sizeof *e);
     e->kind = kind; e->x = x; e->y = y;
+}
+
+#include "playtest.h"
+
+static const bool *keyboard(app *a)
+{
+    return a->playtest ? a->held : SDL_GetKeyboardState(NULL);
 }
 
 /* SDL key -> the Windows virtual-key code the game expects (0 = not one of its keys) */
@@ -545,6 +561,7 @@ static void events(app *a)
     while (SDL_PollEvent(&ev)) {
         int x, y;
         if (ev.type == SDL_EVENT_QUIT) a->quit = 1;
+        else if (a->playtest) continue;
         else if (ev.type == SDL_EVENT_MOUSE_MOTION && !a->npans && !a->nclicks) {   /* tests: no mouse */
             to_screen(a, ev.motion.x, ev.motion.y, &x, &y);
             cb_vm_pointer(a->vm, x, y);
@@ -569,8 +586,7 @@ static void events(app *a)
 /* Left / Right: pan 8 px a frame (ours; the pointer at an edge scrolls in the interpreter, 0x4111F0) */
 static int key_pan(app *a)
 {
-    (void)a;
-    const bool *keys = SDL_GetKeyboardState(NULL);
+    const bool *keys = keyboard(a);
     return (keys[SDL_SCANCODE_LEFT] ? -PAN : 0) + (keys[SDL_SCANCODE_RIGHT] ? PAN : 0);
 }
 
@@ -635,7 +651,7 @@ static void mix_to(app *a, double vm_t)
 static void warp(app *a)
 {
     int wx, wy;
-    if (cb_vm_take_warp(a->vm, &wx, &wy) && !a->npans && !a->nclicks &&
+    if (cb_vm_take_warp(a->vm, &wx, &wy) && !a->playtest && !a->npans && !a->nclicks &&
         (SDL_GetWindowFlags(a->win) & SDL_WINDOW_MOUSE_FOCUS)) {
         float fx, fy;
         SDL_RenderCoordinatesToWindow(a->ren, (float)wx, (float)wy, &fx, &fy);
@@ -736,6 +752,11 @@ static void maze_audio(app *a, voice *v, int *nv, int n, s64 *scene_i)
 
 static void warp_to(app *a, int x, int y)
 {
+    if (a->playtest) {
+        a->maze_input.mx = x;
+        a->maze_input.my = y;
+        return;
+    }
     if (a->maze_keys || !(SDL_GetWindowFlags(a->win) & SDL_WINDOW_MOUSE_FOCUS)) return;
     float fx, fy;
     SDL_RenderCoordinatesToWindow(a->ren, (float)x, (float)y, &fx, &fy);
@@ -775,6 +796,8 @@ static int run_maze(app *a)
     if (mus) v[nv++] = (voice){mus, musn, 0, ds_gain(-500), 1};     /* 0x408780 fades it in to -5 dB */
     static u8 pix[W * H];
     u8 pal[768];
+    a->in_maze = 1;
+    memset(&a->maze_input, 0, sizeof a->maze_input);
     warp_to(a, 320, 240);                                   /* SetCursorPos(320, 240) */
     const char *keys = a->maze_keys;
     cb_vm_view hv0;
@@ -817,12 +840,19 @@ static int run_maze(app *a)
                     : c == 'a' ? CB_MK_ACTION : c == 'q' ? CB_MK_QUIT : 0;
             if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { in.typed[0] = (char)(c | (c >= 'A' ? 0x20 : 0)); in.typed[1] = 0; }
         } else {
-            float fx, fy;
-            SDL_MouseButtonFlags b = SDL_GetMouseState(&fx, &fy);
-            const bool *k = SDL_GetKeyboardState(NULL);
-            if (SDL_GetWindowFlags(a->win) & SDL_WINDOW_MOUSE_FOCUS) {
-                to_screen(a, fx, fy, &in.mx, &in.my);
-                in.keys |= CB_MK_MOUSE;
+            SDL_MouseButtonFlags b = 0;
+            const bool *k = keyboard(a);
+            if (a->playtest) {
+                in = a->maze_input;
+                a->maze_input.keys &= CB_MK_MOUSE;
+                a->maze_input.typed[0] = 0;
+            } else {
+                float fx, fy;
+                b = SDL_GetMouseState(&fx, &fy);
+                if (SDL_GetWindowFlags(a->win) & SDL_WINDOW_MOUSE_FOCUS) {
+                    to_screen(a, fx, fy, &in.mx, &in.my);
+                    in.keys |= CB_MK_MOUSE;
+                }
             }
             if (k[SDL_SCANCODE_LEFT] || (set_wasd && k[SDL_SCANCODE_A])) in.keys |= CB_MK_LEFT;    /* WASD: ours */
             if (k[SDL_SCANCODE_RIGHT] || (set_wasd && k[SDL_SCANCODE_D])) in.keys |= CB_MK_RIGHT;
@@ -941,8 +971,13 @@ int main(int argc, char **argv)
         return 1;
     }
     static app a;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--playtest")) continue;
+        if (a.playtest || i + 1 == argc || !argv[i + 1][0]) return 1;
+        a.playtest = argv[++i];
+    }
     if (open_data(&a, argv[1]) || !a.nscenes) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ChaosBumps Engine", "No game archives found there.", NULL);
+        if (!a.playtest) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ChaosBumps Engine", "No game archives found there.", NULL);
         return 1;
     }
     SDL_SetAppMetadata(TITLE, NULL, NULL);                  /* the name the volume mixer shows */
@@ -953,12 +988,12 @@ int main(int argc, char **argv)
 #ifdef __APPLE__
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");    /* half the usual wait */
 #endif
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+    if (!a.playtest && SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, RATE};
         a.audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
         if (a.audio) SDL_ResumeAudioStreamDevice(a.audio);
     }
-    if (!a.audio) SDL_Log("no sound: %s", SDL_GetError());
+    if (!a.playtest && !a.audio) SDL_Log("no sound: %s", SDL_GetError());
     if (!SDL_CreateWindowAndRenderer(TITLE, W * 2, H * 2, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &a.win, &a.ren)) {
         fprintf(stderr, "window: %s\n", SDL_GetError());
         return 1;
@@ -983,6 +1018,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--windowed")) want_full = 0;     /* this run only, not remembered */
         else if (!strcmp(argv[i], "--fullscreen")) want_full = 1;
         else if (!strcmp(argv[i], "--sharp")) a.sharp = 1;
+        else if (!strcmp(argv[i], "--playtest") && i + 1 < argc) i++;
         else if (!strcmp(argv[i], "--stall") && i + 1 < argc) a.stall = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--raw") && i + 1 < argc) a.raw = fopen(argv[++i], "wb");
         else if (!strcmp(argv[i], "--pan") && i + 1 < argc && a.npans < 16) {
@@ -1004,6 +1040,7 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--icon") && i + 1 < argc) set_icon(a.win, argv[++i]);
         else if (!strcmp(argv[i], "--saves") && i + 1 < argc) {
+            if (a.playtest && strlen(argv[i + 1]) + 2 > sizeof save_dir) return 1;
             snprintf(save_dir, sizeof save_dir, "%s", argv[++i]);
             size_t l = strlen(save_dir);
             if (l && save_dir[l - 1] != '/' && save_dir[l - 1] != '\\' && l + 1 < sizeof save_dir) strcat(save_dir, "/");
@@ -1028,6 +1065,10 @@ int main(int argc, char **argv)
         } else if (pos == 0) { first = argv[i]; pos++; }
         else if (pos == 1) { scroll = atoi(argv[i]); pos++; }
     }
+    if (a.playtest && (!save_dir[0] || a.npans || a.nclicks || a.maze_keys)) {
+        fprintf(stderr, "--playtest requires --saves and cannot be combined with timed inputs.\n");
+        return 1;
+    }
     if (!save_dir[0]) {                         /* the user's own folder, e.g. %APPDATA%\ChaosBumps\HorrorLand\ */
         char *pref = SDL_GetPrefPath("ChaosBumps", "HorrorLand");
         if (pref) { snprintf(save_dir, sizeof save_dir, "%s", pref); SDL_free(pref); }
@@ -1037,15 +1078,20 @@ int main(int argc, char **argv)
     if (!set_smoothactors) a.sharp = 1;
     if (want_full < 0) want_full = set_fullscreen;    /* as it was left last time */
     if (want_full) SDL_SetWindowFullscreen(a.win, true);
-    if (a.npans || a.nclicks || a.maze_keys || a.dump_dir || a.raw)
+    if (a.playtest || a.npans || a.nclicks || a.maze_keys || a.dump_dir || a.raw)
         set_mouselock = 0;                          /* scripted test runs never hold the developer's mouse (not saved) */
     mouse_lock_update(&a);
     cb_vm_set_slots(a.vm, slot_read, slot_write, NULL);
     for (int s = 0; s < a.nscenes; s++)
         if (!SDL_strcasecmp(a.scenes[s], first)) a.cur = s;
+    if (a.playtest && SDL_strcasecmp(a.scenes[a.cur], first)) {
+        fprintf(stderr, "No such starting scene in the game archives.\n");
+        return 1;
+    }
     a.want_scene = -1;
     a.shell_t = -1;
     a.real0 = SDL_GetTicksNS();
+    if (a.playtest) { fprintf(stderr, "playtest ready\n"); fflush(stderr); }
     result(&a, cb_vm_start(a.vm, first, scroll));
     if (maze_now) {                             /* --maze FILE.maz,DROP: straight into a maze from SCENE */
         char mz[64];
@@ -1060,6 +1106,7 @@ int main(int argc, char **argv)
         if (a.maze_pending) {
             a.maze_pending = 0;
             result(&a, run_maze(&a));
+            a.in_maze = 0;
             continue;
         }
         if (a.want_scene >= 0) {
@@ -1103,7 +1150,7 @@ int main(int argc, char **argv)
         if (d) cb_vm_scroll_by(a.vm, d);
         {   /* the tank game reads the arrows and Shift as they are held (GetAsyncKeyState); WASD as well is ours
              * (the developer's request, 12 December 2026).  Space fires through the scene's KEY_SPACE, as in the original. */
-            const bool *ks = SDL_GetKeyboardState(NULL);
+            const bool *ks = keyboard(&a);
             cb_vm_set_keys(a.vm, (ks[SDL_SCANCODE_LEFT] || (set_wasd && ks[SDL_SCANCODE_A]) ? CB_TANK_LEFT : 0)
                                  | (ks[SDL_SCANCODE_RIGHT] || (set_wasd && ks[SDL_SCANCODE_D]) ? CB_TANK_RIGHT : 0)
                                  | (ks[SDL_SCANCODE_UP] || (set_wasd && ks[SDL_SCANCODE_W]) ? CB_TANK_UP : 0)
