@@ -178,6 +178,9 @@ static DWORD WINAPI my_GetTickCount(void) { return timeGetTime(); }
 
 /* --- fixes to the game's own code ------------------------------------------------------------------------ */
 
+#define CI_WORLD_INIT 0x42BADB                   /* construct the list at world +0x18 */
+#define CI_VIEW_KEYS 0x46A108                    /* the map view's key handler (vtable +0xB0) */
+
 /* Each is checked against the original bytes first and skipped (logged) if they differ. */
 static struct { DWORD at; BYTE was[8], now[8]; int n; const char *why; } PATCHES[] = {
     /* The main loop (0x44D200) caps a frame at 66 ms (15 a second): it sleeps 66 - elapsed, but only when that is
@@ -206,6 +209,8 @@ static struct { DWORD at; BYTE was[8], now[8]; int n; const char *why; } PATCHES
        call pan_pointer_hook; nop.  See view_pan. */
     {0x420B73, {0xE8, 0xF8, 0x06, 0x00, 0x00}, {0xE8, 0, 0, 0, 0}, 5, "arrow keys and WASD scroll the map"},
     {0x41F476, {0x8B, 0x86, 0x90, 0x04, 0x00, 0x00}, {0xE8, 0, 0, 0, 0, 0x90}, 6, "key scrolling keeps the normal pointer"},
+    {CI_WORLD_INIT, {0xE8, 0x40, 0xEE, 0xFD, 0xFF}, {0xE8, 0, 0, 0, 0}, 5, "reset groups on new map"},
+    {CI_VIEW_KEYS, {0xF0, 0xD8, 0x41, 0}, {0}, 4, "unit group keys"},
     /* music off stays off: push -1; push 0x46251B -> jmp music_play_hook (target filled in by set_music_hook) */
     {0x40BFD0, {0x6A, 0xFF, 0x68, 0x1B, 0x25, 0x46, 0x00}, {0xE9, 0, 0, 0, 0, 0x90, 0x90}, 7, "music off stays off"},
     /* sub esp, 8; push ebx; push esi; push edi -> jmp sfx_play_hook (sample play: trace, voices) */
@@ -842,6 +847,80 @@ static __declspec(naked) void sfx_play3d_hook(void)
     }
 }
 
+/* Number keys for teams. The game's map view owns these keystrokes. Let it
+ * handle them as usual in a dialog, during a drag, or while typing a cheat.
+ * Keep IDs only. On recall we look up living units in the current level, so
+ * a fallen team member or an object that has since been freed isn't touched. */
+static int typing_in_view(BYTE *v)
+{
+    void **box = *(void ***)(v + 0x4B8);
+    return box && ((int (__fastcall *)(void *))(*(void ***)box)[0x24 / 4])(box);
+}
+
+static int groupable(BYTE *o)
+{
+    /* Same eligibility as the selection box at 0x41E51C: our team and tame
+     * dinosaurs, alive and selectable. Excludes buildings, markers and eggs. */
+    return is_ally(o) && HP(o) > 0 && o[0x4E];
+}
+
+typedef struct { int count, capacity; DWORD *ids; } unit_group;
+static unit_group g_groups[10];
+
+/* Save/Load can keep the map view, and the allocator can reuse addresses.
+ * A new world (0x42BA20) always constructs the list at +0x18, both on a
+ * fresh mission and on restore (0x43D2D0). Clear the slots at that point. */
+static void *__fastcall group_init(void *list)
+{
+    for (int i = 0; i < 10; i++) g_groups[i].count = 0;
+    return ((void *(__fastcall *)(void *))0x40A920)(list);
+}
+
+static void group_key(int slot, int store, int add)
+{
+    BYTE *game = *(BYTE **)CI_GAME_PTR;
+    if (!game) return;
+    unit_group *g = &g_groups[slot];
+    int found = 0;
+    if (store) g->count = 0;
+    for (BYTE *o = *(BYTE **)(game + 0x10); o; o = *(BYTE **)(o + 0x0C)) {
+        if (!groupable(o)) continue;
+        DWORD id = *(DWORD *)(o + 0x28);
+        if (store) {
+            if (!(*(DWORD *)(o + 0x30) & 1)) continue;
+            if (g->count == g->capacity) {
+                int capacity = g->capacity + 16;
+                DWORD *ids = realloc(g->ids, capacity * sizeof *ids);
+                if (!ids) { g->count = 0; lg("group %d: out of memory", slot); return; }
+                g->capacity = capacity;
+                g->ids = ids;
+            }
+            g->ids[g->count++] = id;
+            continue;
+        }
+        int k = 0;
+        while (k < g->count && g->ids[k] != id) k++;
+        if (k == g->count) continue;
+        /* Use the game's own clear and select calls (0x41E58E, 0x41E5A5),
+         * keeping its list and on-screen selection marks in sync. Calling
+         * a thiscall function via fastcall leaves the second register unused. */
+        if (!found && !add) ((void (__fastcall *)(void *))0x42CF70)(game);
+        if (!(*(DWORD *)(o + 0x30) & 1)) ((void (__fastcall *)(void *, void *, void *))0x42CFC0)(game, NULL, o);
+        found++;
+    }
+    lg("group %d: %s %d", slot, store ? "stored" : add ? "added" : "recalled", store ? g->count : found);
+}
+
+typedef void (__fastcall *view_keys)(BYTE *, void *, DWORD, DWORD, DWORD, DWORD);
+static void __fastcall number_key(BYTE *v, void *unused, DWORD key, DWORD up, DWORD a, DWORD b)
+{
+    if (key >= '0' && key <= '9' && !up && ci_GetKeyState(VK_MENU) >= 0 &&
+        !*(int *)(*(BYTE **)(v + 4) + 0x2D0) && !*(int *)(v + 0x478) && !*(int *)(v + 0x488) &&
+        !typing_in_view(v))
+        group_key((int)(key - '0'), ci_GetKeyState(VK_CONTROL) < 0, ci_GetKeyState(VK_SHIFT) < 0);
+    ((view_keys)0x41D8F0)(v, unused, key, up, a, b);
+}
+
 /* --- scrolling the map with the arrow keys and WASD (ours, the developer's request 18 December 2026) -------------------
  * The game only scrolls when the pointer is within 10 pixels of an edge: once a frame 0x421270 (fastcall, the map
  * view) sets the view's direction (+0x494: 0 up, 1 up-right, ... clockwise, 7 up-left) and its "scrolling" flag
@@ -869,9 +948,7 @@ static void __fastcall view_pan(BYTE *v)
         int down = key_down(VK_DOWN, 'S') - key_down(VK_UP, 'W');
         int dir = dir_of[down + 1][right + 1];
         if (dir >= 0) {
-            void **box = *(void ***)(v + 0x4B8);
-            int typing = box && ((int (__fastcall *)(void *))(*(void ***)box)[0x24 / 4])(box);
-            if (!typing) {
+            if (!typing_in_view(v)) {
                 *(int *)(v + 0x494) = dir;
                 *(int *)(v + 0x490) = 1;
                 g_key_pan = 1;
@@ -918,6 +995,7 @@ static void set_music_hook(void)
     set_jump(CI_HUNTER_TICK, hunter_tick_hook);
     set_jump(0x420B73, (void *)view_pan);           /* calls (E8): same displacement rule */
     set_jump(0x41F476, pan_pointer_hook);
+    set_jump(CI_WORLD_INIT, group_init);
     set_jump(CI_OPEN_FILE, open_hook);
     set_jump(CI_READ_VALUE, read_hook);
 }
@@ -936,13 +1014,23 @@ static void patch_game(void)
      * go in (the developer's request, 18 December 2026).  Everything else here stays. */
     static const DWORD ai[] = {CI_TEAM_HIT, CI_ALLY_HIT, CI_BUILDING_HIT, CI_CAMP_HIT, CI_HUNTER_TICK};
     int enhanced = ci_setting_get("enhancedai", 1) != 0;
+    int groups = ci_setting_get("groups", 1) != 0;
     lg("settings: %s", enhanced ? "enhanced AI (allies help each other)" : "original AI");
     for (size_t i = 0; i < sizeof PATCHES / sizeof PATCHES[0]; i++) {
         BYTE *p = (BYTE *)(UINT_PTR)PATCHES[i].at;
         int skip = 0;
         for (size_t k = 0; !enhanced && k < sizeof ai / sizeof ai[0]; k++) skip |= PATCHES[i].at == ai[k];
         if (skip) continue;
-        if (memcmp(p, PATCHES[i].was, (size_t)PATCHES[i].n)) { lg("patch %08lX skipped: bytes differ", (unsigned long)PATCHES[i].at); continue; }
+        if (!groups && (PATCHES[i].at == CI_WORLD_INIT || PATCHES[i].at == CI_VIEW_KEYS)) continue;
+        if (PATCHES[i].at == CI_VIEW_KEYS) {
+            view_keys handler = number_key;
+            memcpy(PATCHES[i].now, &handler, sizeof handler);
+        }
+        if (memcmp(p, PATCHES[i].was, (size_t)PATCHES[i].n)) {
+            if (PATCHES[i].at == CI_WORLD_INIT) groups = 0;
+            lg("patch %08lX skipped: bytes differ", (unsigned long)PATCHES[i].at);
+            continue;
+        }
         memcpy(p, PATCHES[i].now, (size_t)PATCHES[i].n);
         lg("patch %08lX: %s", (unsigned long)PATCHES[i].at, PATCHES[i].why);
     }
@@ -1216,7 +1304,11 @@ static LONG WINAPI my_RegSetValueExA(HKEY k, LPCSTR name, DWORD res, DWORD type,
 
 static int is_save(const char *base)
 {
-    return !_strnicmp(base, "SAVEGAME.", 9) && _stricmp(base + 9, "ldf");
+    if (_strnicmp(base, "SAVEGAME.", 9)) return 0;
+    const char *ext = base + 9;
+    if (!strcmp(ext, "*")) return 1;                  /* the game's directory search */
+    size_t digits = strspn(ext, "0123456789");         /* writer uses %03i */
+    return digits >= 3 && !ext[digits];
 }
 
 static const char *redirect(const char *name, char *p, size_t n)
@@ -1245,10 +1337,38 @@ static DWORD WINAPI my_GetFileAttributesA(LPCSTR name)
     return GetFileAttributesA(redirect(name, p, sizeof p));
 }
 
+/* Only the load/save list uses SAVEGAME.*. Don't offer a backup or a folder
+ * as a slot, even if a backup still has a valid save header. */
+static int save_entry(const WIN32_FIND_DATAA *d)
+{
+    return !(d->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && is_save(d->cFileName);
+}
+
+static HANDLE g_save_search = INVALID_HANDLE_VALUE;
+static BOOL WINAPI my_FindNextFileA(HANDLE h, LPWIN32_FIND_DATAA d)
+{
+    while (FindNextFileA(h, d))
+        if (h != g_save_search || save_entry(d)) return TRUE;
+    return FALSE;
+}
+
+static BOOL WINAPI my_FindClose(HANDLE h)
+{
+    if (h == g_save_search) g_save_search = INVALID_HANDLE_VALUE;
+    return FindClose(h);
+}
+
 static HANDLE WINAPI my_FindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA d)
 {
     char p[MAX_PATH + 64];
-    return FindFirstFileA(redirect(name, p, sizeof p), d);
+    const char *path = redirect(name, p, sizeof p);
+    HANDLE h = FindFirstFileA(path, d);
+    if (h == INVALID_HANDLE_VALUE || path != p) return h;
+    g_save_search = h;
+    if (save_entry(d) || my_FindNextFileA(h, d)) return h;
+    my_FindClose(h);
+    SetLastError(ERROR_FILE_NOT_FOUND);
+    return INVALID_HANDLE_VALUE;
 }
 
 /* Saves made before 18 December 2026 are in the game's folder: copy them over, once (or ones deleted since would
@@ -1263,7 +1383,7 @@ static void adopt_saves(void)
     if (h != INVALID_HANDLE_VALUE) {
         int bad = 0, any = 0;
         do {
-            if (!is_save(d.cFileName)) continue;
+            if (!save_entry(&d)) continue;
             any = 1;
             _snprintf(from, sizeof from, "%s%s", g_dir, d.cFileName);
             ci_settings_file(d.cFileName, to, sizeof to);
@@ -1296,6 +1416,8 @@ static const struct { const char *dll, *name; void *fn; } OURS[] = {
     {"kernel32.dll", "DeleteFileA", (void *)my_DeleteFileA},
     {"kernel32.dll", "GetFileAttributesA", (void *)my_GetFileAttributesA},
     {"kernel32.dll", "FindFirstFileA", (void *)my_FindFirstFileA},
+    {"kernel32.dll", "FindNextFileA", (void *)my_FindNextFileA},
+    {"kernel32.dll", "FindClose", (void *)my_FindClose},
     {"user32.dll", "GetKeyState", (void *)ci_GetKeyState},
     {"user32.dll", "GetAsyncKeyState", (void *)ci_GetAsyncKeyState},
     {"advapi32.dll", "RegOpenKeyExA", (void *)my_RegOpenKeyExA},

@@ -82,11 +82,15 @@ Play with the mouse. Move to the edge of the screen to scroll the map.
 | Key | What it does |
 |---|---|
 | Arrow keys, or W, A, S, and D | Scroll the map |
+| Ctrl + a number (0–9) | Assign the selected team members and tame dinosaurs to that number |
+| A number (0–9) | Select that group |
+| Shift + a number | Add that group to your selection |
 | F9 | Deinterlaced videos, or the original's black lines |
 
 | Option | What it does |
 |---|---|
 | Deinterlace videos | Fills in the black lines across the videos |
+| Unit groups | Use number keys to control groups. Assign them again after starting or loading a mission. |
 | Low end graphics mode | The simpler map graphics the game had for slower PCs, if those are the ones you remember |
 | Enhanced AI | Your team and your dinosaurs help each other. See below. |
 
@@ -94,6 +98,7 @@ Play with the mouse. Move to the edge of the screen to scroll the map.
 
 **Fixed since 1997** (whichever way Enhanced AI is set):
 
+- Backup copies such as `SAVEGAME.bak` stay out of the save and load lists.
 - Finishing Mission 7 on Medium no longer moves you on to Hard.
 - A few settings in Missions 1, 4, and 10 were on the wrong difficulty level. They are now the right way round.
 - Mission 2's map hint shows the dock, not a rock out at sea.
