@@ -208,6 +208,8 @@ the cause. They stay, as they're right for DirectDraw.
 
 ### Test aids (cihost)
 
+For input and game frames on demand, see [Interactive playtests and MCP](playtest.md).
+
 | Option | What it does |
 |---|---|
 | `--stats` | Every 10 s, the busiest imports and the DirectDraw calls, as calls a second |

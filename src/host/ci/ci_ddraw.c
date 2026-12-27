@@ -591,7 +591,7 @@ static void send_input(test_input e)
         lg("test: move %d,%d", e.x, e.y);
         return;
     }
-    if (ci_mouse_relative && (e.key == 0 || e.key == CI_DCLICK)) {
+    if (ci_mouse_relative && (e.key == 0 || e.key == CI_DCLICK || e.key == TEST_HOVER)) {
         /* relative mouse (Mutant): a menu's pointer is 16.16 in its panel (+0x56, +0x5A), moved by the delta
            times 32000 (0x48120C: about 0.49 pixel a unit) and clamped to x 48.., y 0..  A test pushes it
            into that corner (5 frames of the largest move up-left), then moves it by (X - 48, Y) / 0.49 */
@@ -603,6 +603,7 @@ static void send_input(test_input e)
         PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + (ux * 65536 + 31999) / 32000,
                                                                g_rel_gy + (e.y * 65536 + 31999) / 32000));
         Sleep(250);
+        if (e.key == TEST_HOVER) return;
         int n = e.key == CI_DCLICK ? 2 : 1;
         for (int k = 0; k < n; k++) {
             PostMessageA(w, k ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN, MK_LBUTTON, 0);
@@ -698,7 +699,18 @@ static int playtest_action(const char *line)
         LeaveCriticalSection(&g_cs);
         return ok;
     }
-    if (!strcmp(line, "blur")) e.key = CI_UNFOCUS;
+    /* Mutant polls keys to skip films, reads repeated key messages when
+     * walking, and measures turns as deltas from its own centre point. */
+    if (ci_mouse_relative && sscanf(line, "press %3d %4d %c", &x, &y, &tail) == 2 &&
+        x > 0 && x <= 255 && y > 0 && y <= 2000) {
+        e.key = CI_PRESS | x; e.x = y;
+    }
+    else if (ci_mouse_relative && sscanf(line, "move %4d %4d %c", &x, &y, &tail) == 2 &&
+             x >= -320 && x <= 320 && y >= -240 && y <= 240) {
+        PostMessageA(g_hwnd, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + x, g_rel_gy + y));
+        return 1;
+    }
+    else if (!strcmp(line, "blur")) e.key = CI_UNFOCUS;
     else if (!strcmp(line, "focus")) e.key = CI_REFOCUS;
     else if (sscanf(line, "%15s %3d %c", op, &x, &tail) == 2 && x > 0 && x <= 255) {
         if (!strcmp(op, "key")) e.key = x;
@@ -715,7 +727,12 @@ static int playtest_action(const char *line)
         else if (!strcmp(op, "double")) e.key = CI_DCLICK;
         else if (strcmp(op, "click")) return 0;
     } else return 0;
-    send_input(e);
+    if (ci_mouse_relative && e.key > 0) {
+        int vk = e.key & 255;
+        LONG was = InterlockedExchange(&live_keys[vk], 1);
+        send_input(e);
+        InterlockedExchange(&live_keys[vk], was);
+    } else send_input(e);
     return 1;
 }
 
