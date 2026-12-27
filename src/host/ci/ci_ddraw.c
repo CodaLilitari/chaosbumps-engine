@@ -114,7 +114,7 @@ void ci_shot_at(DWORD ms, const char *path)
     if (!g_t0) g_t0 = GetTickCount();
 }
 
-static void save_bmp(const char *path, const surf *p, const pal *pl)
+static int save_bmp(const char *path, const surf *p, const pal *pl)
 {
     struct { BITMAPINFOHEADER h; RGBQUAD q[256]; } bi;
     BITMAPFILEHEADER fh;
@@ -126,13 +126,14 @@ static void save_bmp(const char *path, const surf *p, const pal *pl)
     memset(&fh, 0, sizeof fh);
     fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof bi; fh.bfSize = fh.bfOffBits + img;
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) { lg("shot: can't write %s", path); return; }
+    if (f == INVALID_HANDLE_VALUE) { lg("shot: can't write %s", path); return 0; }
     DWORD n;
-    WriteFile(f, &fh, sizeof fh, &n, NULL);
-    WriteFile(f, &bi, sizeof bi, &n, NULL);
-    WriteFile(f, p->bits, img, &n, NULL);
-    CloseHandle(f);
-    lg("shot: %s", path);
+    int ok = WriteFile(f, &fh, sizeof fh, &n, NULL) && n == sizeof fh &&
+             WriteFile(f, &bi, sizeof bi, &n, NULL) && n == sizeof bi &&
+             WriteFile(f, p->bits, img, &n, NULL) && n == img;
+    if (!CloseHandle(f)) ok = 0;
+    lg("shot: %s%s", ok ? "" : "write failed: ", path);
+    return ok;
 }
 
 static void shots(void)
@@ -494,7 +495,8 @@ ATOM WINAPI ci_RegisterClassA(const WNDCLASSA *wc)
 }
 
 /* --click / --key: scripted input for tests.  Once the first one fires, the game's pointer is the scripted one. */
-static struct { DWORD ms; int key, x, y; } g_in[64];
+typedef struct { DWORD ms; int key, x, y; } test_input;
+static test_input g_in[64];
 static int g_nin;
 static volatile LONG g_fake, g_fx, g_fy;
 
@@ -503,106 +505,190 @@ static LPARAM client_of(int x, int y)          /* game pixel -> the middle of it
     return MAKELPARAM(g_ox + (2 * x + 1) * g_sw / (2 * CI_W), g_oy + (2 * y + 1) * g_sh / (2 * CI_H));
 }
 
+enum { TEST_HOVER = -6, TEST_RIGHT = -7 };
+
+static void send_input(test_input e)
+{
+    HWND w = g_hwnd;
+    if (e.key == CI_CLOSE) {
+        PostMessageA(w, WM_CLOSE, 0, 0);
+        lg("test: close");
+        return;
+    }
+    if (e.key == CI_MOVE) {           /* --move: one raw movement (relative mouse), split to fit */
+        int dx = e.x, dy = e.y;
+        while (dx || dy) {
+            int sx = dx < -g_rel_gx ? -g_rel_gx : dx > 600 ? 600 : dx;
+            int sy = dy < -g_rel_gy ? -g_rel_gy : dy > 600 ? 600 : dy;
+            PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + sx, g_rel_gy + sy));
+            dx -= sx; dy -= sy;
+            Sleep(100);
+        }
+        lg("test: move %d,%d", e.x, e.y);
+        return;
+    }
+    if (ci_mouse_relative && (e.key == 0 || e.key == CI_DCLICK)) {
+        /* relative mouse (Mutant): a menu's pointer is 16.16 in its panel (+0x56, +0x5A), moved by the delta
+           times 32000 (0x48120C: about 0.49 pixel a unit) and clamped to x 48.., y 0..  A test pushes it
+           into that corner (5 frames of the largest move up-left), then moves it by (X - 48, Y) / 0.49 */
+        for (int k = 0; k < 5; k++) {
+            PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(0, 0));
+            Sleep(100);
+        }
+        int ux = e.x - CI_MENU_MIN_X < 0 ? 0 : e.x - CI_MENU_MIN_X;
+        PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + (ux * 65536 + 31999) / 32000,
+                                                               g_rel_gy + (e.y * 65536 + 31999) / 32000));
+        Sleep(250);
+        int n = e.key == CI_DCLICK ? 2 : 1;
+        for (int k = 0; k < n; k++) {
+            PostMessageA(w, k ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN, MK_LBUTTON, 0);
+            Sleep(100);
+            PostMessageA(w, WM_LBUTTONUP, 0, 0);
+            Sleep(100);
+        }
+        lg("test: %s %d,%d", n == 2 ? "double click" : "click", e.x, e.y);
+        return;
+    }
+    if (e.key == CI_DCLICK) {         /* what Windows sends for a double click (the class has CS_DBLCLKS) */
+        g_fx = e.x; g_fy = e.y; g_fake = 1;
+        LPARAM lp = client_of(e.x, e.y);
+        PostMessageA(w, WM_MOUSEMOVE, 0, lp);
+        Sleep(100);
+        PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+        Sleep(60);
+        PostMessageA(w, WM_LBUTTONUP, 0, lp);
+        Sleep(60);
+        PostMessageA(w, WM_LBUTTONDBLCLK, MK_LBUTTON, lp);
+        Sleep(60);
+        PostMessageA(w, WM_LBUTTONUP, 0, lp);
+        lg("test: double click %d,%d", e.x, e.y);
+        return;
+    }
+    if (e.key == CI_UNFOCUS || e.key == CI_REFOCUS) {                  /* --unfocus: what Windows sends a window that loses / gets focus */
+        int on = e.key == CI_REFOCUS;
+        g_test_unfocused = !on;
+        PostMessageA(w, WM_ACTIVATE, on ? WA_ACTIVE : WA_INACTIVE, 0);
+        PostMessageA(w, WM_ACTIVATEAPP, (WPARAM)on, 0);
+        lg("test: %s", on ? "focus back" : "focus lost");
+        return;
+    }
+    if (e.key > 0 && (e.key & CI_PRESS)) {           /* --press: key down now, up after x ms (repeats as Windows does) */
+        int vk = e.key & 0xFFFF;
+        UINT sc = MapVirtualKeyA((UINT)vk, 0);
+        LPARAM ext = (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE ? 1 << 24 : 0;
+        DWORD end = ci_ms() + (DWORD)e.x;
+        PostMessageA(w, WM_KEYDOWN, (WPARAM)vk, 1 | (sc << 16) | ext);
+        while (ci_ms() < end) {
+            Sleep(33);
+            if (ci_ms() < end) PostMessageA(w, WM_KEYDOWN, (WPARAM)vk, 1 | (sc << 16) | ext | 0x40000000);
+        }
+        PostMessageA(w, WM_KEYUP, (WPARAM)vk, 1 | (sc << 16) | ext | 0xC0000000u);
+        lg("test: pressed key %d for %d ms", vk, e.x);
+        return;
+    }
+    if (e.key > 0) {
+        UINT sc = MapVirtualKeyA((UINT)e.key, 0);
+        PostMessageA(w, WM_KEYDOWN, (WPARAM)e.key, 1 | (sc << 16));
+        Sleep(60);
+        PostMessageA(w, WM_KEYUP, (WPARAM)e.key, 1 | (sc << 16) | 0xC0000000u);
+        lg("test: key %d", e.key);
+        return;
+    }
+    g_fx = e.x; g_fy = e.y; g_fake = 1;
+    LPARAM lp = client_of(e.x, e.y);
+    PostMessageA(w, WM_MOUSEMOVE, 0, lp);
+    if (e.key == TEST_HOVER) return;
+    int right = e.key == TEST_RIGHT;
+    Sleep(100);
+    PostMessageA(w, right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN, right ? MK_RBUTTON : MK_LBUTTON, lp);
+    Sleep(100);
+    PostMessageA(w, right ? WM_RBUTTONUP : WM_LBUTTONUP, 0, lp);
+    lg("test: %sclick %d,%d", right ? "right " : "", e.x, e.y);
+}
+
 static DWORD WINAPI input_thread(void *arg)
 {
     UNUSED(arg);
     for (int i = 0; i < g_nin; i++) {
         while (ci_ms() < g_in[i].ms || !g_hwnd) Sleep(5);
-        HWND w = g_hwnd;
-        if (g_in[i].key == CI_CLOSE) {
-            PostMessageA(w, WM_CLOSE, 0, 0);
-            lg("test: close");
-            continue;
-        }
-        if (g_in[i].key == CI_MOVE) {           /* --move: one raw movement (relative mouse), split to fit */
-            int dx = g_in[i].x, dy = g_in[i].y;
-            while (dx || dy) {
-                int sx = dx < -g_rel_gx ? -g_rel_gx : dx > 600 ? 600 : dx;
-                int sy = dy < -g_rel_gy ? -g_rel_gy : dy > 600 ? 600 : dy;
-                PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + sx, g_rel_gy + sy));
-                dx -= sx; dy -= sy;
-                Sleep(100);
-            }
-            lg("test: move %d,%d", g_in[i].x, g_in[i].y);
-            continue;
-        }
-        if (ci_mouse_relative && (g_in[i].key == 0 || g_in[i].key == CI_DCLICK)) {
-            /* relative mouse (Mutant): a menu's pointer is 16.16 in its panel (+0x56, +0x5A), moved by the delta
-               times 32000 (0x48120C: about 0.49 pixel a unit) and clamped to x 48.., y 0..  A test pushes it
-               into that corner (5 frames of the largest move up-left), then moves it by (X - 48, Y) / 0.49 */
-            for (int k = 0; k < 5; k++) {
-                PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(0, 0));
-                Sleep(100);
-            }
-            int ux = g_in[i].x - CI_MENU_MIN_X < 0 ? 0 : g_in[i].x - CI_MENU_MIN_X;
-            PostMessageA(w, WM_MOUSEMOVE, CI_TEST_MOVE, MAKELPARAM(g_rel_gx + (ux * 65536 + 31999) / 32000,
-                                                                   g_rel_gy + (g_in[i].y * 65536 + 31999) / 32000));
-            Sleep(250);
-            int n = g_in[i].key == CI_DCLICK ? 2 : 1;
-            for (int k = 0; k < n; k++) {
-                PostMessageA(w, k ? WM_LBUTTONDBLCLK : WM_LBUTTONDOWN, MK_LBUTTON, 0);
-                Sleep(100);
-                PostMessageA(w, WM_LBUTTONUP, 0, 0);
-                Sleep(100);
-            }
-            lg("test: %s %d,%d", n == 2 ? "double click" : "click", g_in[i].x, g_in[i].y);
-            continue;
-        }
-        if (g_in[i].key == CI_DCLICK) {         /* what Windows sends for a double click (the class has CS_DBLCLKS) */
-            g_fx = g_in[i].x; g_fy = g_in[i].y; g_fake = 1;
-            LPARAM lp = client_of(g_in[i].x, g_in[i].y);
-            PostMessageA(w, WM_MOUSEMOVE, 0, lp);
-            Sleep(100);
-            PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, lp);
-            Sleep(60);
-            PostMessageA(w, WM_LBUTTONUP, 0, lp);
-            Sleep(60);
-            PostMessageA(w, WM_LBUTTONDBLCLK, MK_LBUTTON, lp);
-            Sleep(60);
-            PostMessageA(w, WM_LBUTTONUP, 0, lp);
-            lg("test: double click %d,%d", g_in[i].x, g_in[i].y);
-            continue;
-        }
-        if (g_in[i].key < 0) {                  /* --unfocus: what Windows sends a window that loses / gets focus */
-            int on = g_in[i].key == CI_REFOCUS;
-            g_test_unfocused = !on;
-            PostMessageA(w, WM_ACTIVATE, on ? WA_ACTIVE : WA_INACTIVE, 0);
-            PostMessageA(w, WM_ACTIVATEAPP, (WPARAM)on, 0);
-            lg("test: %s", on ? "focus back" : "focus lost");
-            continue;
-        }
-        if (g_in[i].key & CI_PRESS) {           /* --press: key down now, up after x ms (repeats as Windows does) */
-            int vk = g_in[i].key & 0xFFFF;
-            UINT sc = MapVirtualKeyA((UINT)vk, 0);
-            LPARAM ext = (vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE ? 1 << 24 : 0;
-            DWORD end = ci_ms() + (DWORD)g_in[i].x;
-            PostMessageA(w, WM_KEYDOWN, (WPARAM)vk, 1 | (sc << 16) | ext);
-            while (ci_ms() < end) {
-                Sleep(33);
-                if (ci_ms() < end) PostMessageA(w, WM_KEYDOWN, (WPARAM)vk, 1 | (sc << 16) | ext | 0x40000000);
-            }
-            PostMessageA(w, WM_KEYUP, (WPARAM)vk, 1 | (sc << 16) | ext | 0xC0000000u);
-            lg("test: pressed key %d for %d ms", vk, g_in[i].x);
-            continue;
-        }
-        if (g_in[i].key) {
-            UINT sc = MapVirtualKeyA((UINT)g_in[i].key, 0);
-            PostMessageA(w, WM_KEYDOWN, (WPARAM)g_in[i].key, 1 | (sc << 16));
-            Sleep(60);
-            PostMessageA(w, WM_KEYUP, (WPARAM)g_in[i].key, 1 | (sc << 16) | 0xC0000000u);
-            lg("test: key %d", g_in[i].key);
-            continue;
-        }
-        g_fx = g_in[i].x; g_fy = g_in[i].y; g_fake = 1;
-        LPARAM lp = client_of(g_in[i].x, g_in[i].y);
-        PostMessageA(w, WM_MOUSEMOVE, 0, lp);
-        Sleep(100);
-        PostMessageA(w, WM_LBUTTONDOWN, MK_LBUTTON, lp);
-        Sleep(100);
-        PostMessageA(w, WM_LBUTTONUP, 0, lp);
-        lg("test: click %d,%d", g_in[i].x, g_in[i].y);
+        send_input(g_in[i]);
     }
     return 0;
+}
+
+/* Live tests have their own input source. Read a single command at a time
+ * from the parent, acknowledge it on stderr and leave stdout for lg().
+ * No paths in commands, and no system-wide inputs or desktop captures. */
+static char live_frame[MAX_PATH];
+static volatile LONG live_keys[256];
+
+static int playtest_action(const char *line)
+{
+    char op[16], tail;
+    int x, y;
+    test_input e = {0};
+    if (!strcmp(line, "frame")) {
+        EnterCriticalSection(&g_cs);
+        int ok = g_dd && g_dd->primary;
+        if (ok) ok = save_bmp(live_frame, g_dd->primary, g_dd->dpal);
+        LeaveCriticalSection(&g_cs);
+        return ok;
+    }
+    if (!strcmp(line, "blur")) e.key = CI_UNFOCUS;
+    else if (!strcmp(line, "focus")) e.key = CI_REFOCUS;
+    else if (sscanf(line, "%15s %3d %c", op, &x, &tail) == 2 && x > 0 && x <= 255) {
+        if (!strcmp(op, "key")) e.key = x;
+        else if (!strcmp(op, "hold") || !strcmp(op, "release")) {
+            InterlockedExchange(&live_keys[x], !strcmp(op, "hold"));
+            return 1;
+        } else return 0;
+    }
+    else if (sscanf(line, "%15s %4d %4d %c", op, &x, &y, &tail) == 3 &&
+             x >= 0 && x < CI_W && y >= 0 && y < CI_H) {
+        e.x = x; e.y = y;
+        if (!strcmp(op, "hover")) e.key = TEST_HOVER;
+        else if (!strcmp(op, "right")) e.key = TEST_RIGHT;
+        else if (!strcmp(op, "double")) e.key = CI_DCLICK;
+        else if (strcmp(op, "click")) return 0;
+    } else return 0;
+    send_input(e);
+    return 1;
+}
+
+static DWORD WINAPI playtest_thread(void *unused)
+{
+    UNUSED(unused);
+    char line[80];
+    while (!g_hwnd) Sleep(10);
+    fprintf(stderr, "playtest ready\n");
+    fflush(stderr);
+    while (fgets(line, sizeof line, stdin)) {
+        char *end = strchr(line, '\n');
+        int ok = 0;
+        if (end) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (!strcmp(line, "close")) break;
+            ok = playtest_action(line);
+        } else {
+            int c;
+            do { c = fgetc(stdin); } while (c != '\n' && c != EOF);
+        }
+        fprintf(stderr, "playtest %s %lu\n", ok ? "ok" : "error", (unsigned long)ci_ms());
+        fflush(stderr);
+    }
+    PostMessageA(g_hwnd, WM_CLOSE, 0, 0);
+    return 0;
+}
+
+int ci_playtest(const char *file)
+{
+    DWORD n = GetFullPathNameA(file, MAX_PATH, live_frame, NULL);
+    if (!n || n >= MAX_PATH || g_scripted) return 0;
+    g_scripted = 1;
+    HANDLE t = CreateThread(NULL, 0, playtest_thread, NULL, 0, NULL);
+    if (!t) return 0;
+    CloseHandle(t);
+    return 1;
 }
 
 void ci_input_at(DWORD ms, int key, int x, int y)
@@ -639,6 +725,11 @@ void ci_hold_key(DWORD from, DWORD to, int vk)
 
 static int held(int vk)
 {
+    if (live_frame[0]) {
+        if (vk == VK_SHIFT && (live_keys[VK_LSHIFT] || live_keys[VK_RSHIFT])) return 1;
+        if (vk == VK_CONTROL && (live_keys[VK_LCONTROL] || live_keys[VK_RCONTROL])) return 1;
+        return (unsigned)vk < 256 && live_keys[vk];
+    }
     DWORD now = ci_ms();
     for (int i = 0; i < g_nhold; i++)
         if (g_hold[i].from <= now && now < g_hold[i].to &&
@@ -650,7 +741,8 @@ static int held(int vk)
 
 SHORT WINAPI ci_GetKeyState(int vk)
 {
-    return held(vk) ? (SHORT)-32768 : GetKeyState(vk);
+    if (held(vk)) return (SHORT)-32768;
+    return live_frame[0] ? 0 : GetKeyState(vk);
 }
 
 /* GetAsyncKeyState reads the keyboard whatever window is active: Mutant reads all its keys this way, so typing in
@@ -658,7 +750,7 @@ SHORT WINAPI ci_GetKeyState(int vk)
 SHORT WINAPI ci_GetAsyncKeyState(int vk)
 {
     if (held(vk)) return (SHORT)-32768;
-    if (g_hwnd && !g_scripted && GetForegroundWindow() != g_hwnd) return 0;
+    if (live_frame[0] || (g_hwnd && !g_scripted && GetForegroundWindow() != g_hwnd)) return 0;
     return GetAsyncKeyState(vk);
 }
 

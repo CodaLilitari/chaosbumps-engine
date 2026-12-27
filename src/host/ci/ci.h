@@ -28,6 +28,7 @@ extern int g_scripted;                          /* a test run with scripted inpu
 enum { CNT_BLT, CNT_BLT_PRIMARY, CNT_BLTFAST, CNT_BLTFAST_PRIMARY, CNT_LOCK, CNT_LOCK_PRIMARY, CNT_FLIP, CNT_GETDC,
        CNT_GETDC_PRIMARY, CNT_PALETTE, CNT_N };
 extern volatile LONG g_cnt[CNT_N];
+int ci_playtest(const char *file);                /* --playtest FILE: interactive tests over stdin */
 void ci_input_at(DWORD ms, int key, int x, int y);   /* key 0 = a left click at x, y; else a key press (VK);
                                                        CI_UNFOCUS / CI_REFOCUS: as if the window lost / got focus */
 #define CI_UNFOCUS (-1)
