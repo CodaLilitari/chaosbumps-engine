@@ -5,6 +5,7 @@
 #include "ss_video.h"
 #include <stdlib.h>
 #include <stddef.h>
+#include <string.h>
 
 typedef struct {
     DWORD flags, scale, reserved[2];
@@ -40,16 +41,20 @@ void *WINAPI ss_buffer_open(HWND window, DWORD flags, DWORD w, DWORD h, DWORD sw
 
 void WINAPI ss_buffer_close(void *p) { free(p); }
 
+void ss_palette565(WORD *dst, const BYTE *rgb)
+{
+    for (int i = 0; i < 256; i++, rgb += 3)
+        dst[i] = (WORD)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | (rgb[2] >> 3));
+}
+
 DWORD WINAPI ss_buffer_palette(void *p, const BYTE *rgb, DWORD n)
 {
     movie_buffer *b = p;
     if (!b || !rgb) return 0;
     UNUSED(n);
     b->colours = 256;
-    for (DWORD i = 0; i < b->colours; i++, rgb += 3) {
-        b->palette[3 * i] = rgb[0]; b->palette[3 * i + 1] = rgb[1]; b->palette[3 * i + 2] = rgb[2];
-        b->rgb[i] = (WORD)((rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | (rgb[2] >> 3));
-    }
+    memcpy(b->palette, rgb, sizeof b->palette);
+    ss_palette565(b->rgb, rgb);
     return b->colours;
 }
 

@@ -1,9 +1,11 @@
 # Small Soldiers: Squad Commander
 
-The 1998 Windows CD uses much of the same machinery as Chaos Island. Its maps use
-16-bit colour, its videos use a different part of the Smacker API and the files on
-the disc have different names. Its own executable runs the missions, pathfinding,
-combat and save system.
+DreamWorks Interactive built *Small Soldiers: Squad Commander* (1998) on an
+updated version of the engine from *Chaos Island: The Lost World* (1997).
+[CNN covered the connection in June 1998](https://web.archive.org/web/20031020163751/http://edition.cnn.com/TECH/computing/9806/11/movie.games/).
+Both games can use the same strategy host. Small Soldiers uses 16-bit maps,
+additional Smacker calls and different CD files. Its own executable runs the
+missions, pathfinding, combat and save system.
 
 ## Playing
 
@@ -42,6 +44,10 @@ writer available. F9 on its own switches the black lines in large videos on or o
   The palette passed back to SmackColorRemap consists of RGB triples at offset
   `0x3c`. A four-byte Windows palette here changes the colours in the next frame.
   The blit converts the indices to RGB565 for the destination surface.
+- Unit cards use a second path. The game passes a locked 16-bit surface to
+  SmackToBuffer. Packing the colours there keeps the green background transparent
+  when the game draws the card. The final ring frame brings the figure back to
+  its starting pose, so the next turn starts without pausing on that pose.
 - A new profile selects the 640-wide clips. To check the 320-wide clips in a
   separate profile, pass `--reg LoVideo=1`. The display setting for black lines
   only affects interlaced material.
@@ -63,13 +69,23 @@ including the optional files. The test executable is 482,304 bytes, CRC-32
    briefing and the room are different.
 4. Check the opening video at both sizes. At the larger size, toggle F9 twice.
    In a mission, try Shift + F9 and toggle F11 twice.
+5. Double-click a unit. Watch the figure turn for at least five seconds. The
+   text behind it should stay readable and the figure should keep turning.
+   Close the card and check that the unit still responds to orders.
 
-Both first missions ran on Windows. The Gorgonite test also covered combat and
-saving and loading. Sampled frames of the opening movies were compared against
-an independent decode from the same disc. The Linux test used SDL's dummy drivers
-under WSL and reached the first Gorgonite mission, moved a unit and exercised
-the display keys. Seven Windows imports for the old DirectX warning dialogs
+A Windows playtest build reached Victory in both opening missions on Beginner
+using normal game controls.
+The Gorgonites powered up the computer and the Commandos destroyed the telephone.
+After the movies, each campaign map offered three missions. The standard host
+loaded both campaign saves in fresh sessions and started *Market Mischief* and
+*A Hilltop Hideout*. The Gorgonite test also covered an in-mission save.
+
+The video checks compared opening movie samples and all 13 rotating unit clips
+with an independent decode of the same disc. The Linux test used SDL's dummy
+drivers under WSL. It reached the first Gorgonite mission, moved a unit,
+displayed Archer's card and exercised the display keys. Seven Windows imports
+for the old DirectX warning dialogs
 remain unresolved in that emulator. The host supplies the driver settings and
 these dialogs were never called in the tests.
 
-The rest of both campaigns, other CD editions and macOS still need testing.
+Later objectives, other CD editions and macOS still need testing.
