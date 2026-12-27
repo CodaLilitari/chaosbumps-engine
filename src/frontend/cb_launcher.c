@@ -63,17 +63,26 @@ static const struct option { int game, tab; const wchar_t *text; const char *key
     {CB_CI, 0, L"Full screen (F11)", "fullscreen", 1, 1},
     {CB_CI, 0, L"Deinterlace videos (F9)", "interlaced", 0, 1},
     {CB_CI, 0, L"Low end graphics mode", "lowend", 1, 0},
+#ifdef _WIN32
+    {CB_CI, 0, L"Use local HD movies", "restoredmovies", 1, 0},
+#endif
     {CB_CI, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_CI, 1, L"Scroll the map with the arrow keys or W, A, S, and D", "keyscroll", 1, 1},
     {CB_CI, 1, L"Unit groups (Ctrl + number to assign)", "groups", 1, 1},
     {CB_CI, 2, L"Enhanced AI", "enhancedai", 1, 1},
     {CB_CI, 2, L"Use local sound replacements", "restoredsound", 1, 0},
     {CB_MU, 0, L"Full screen (F11)", "fullscreen", 1, 1},
+#ifdef _WIN32
+    {CB_MU, 0, L"Use local HD movies", "restoredmovies", 1, 0},
+#endif
     {CB_MU, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_MU, 1, L"Walk with W, A, S, and D as well as the arrow keys", "wasd", 1, 1},
     {CB_MU, 2, L"Use local sound replacements", "restoredsound", 1, 0},
     {CB_SS, 0, L"Full screen (F11)", "fullscreen", 1, 1},
     {CB_SS, 0, L"Deinterlace videos (F9)", "interlaced", 0, 1},
+#ifdef _WIN32
+    {CB_SS, 0, L"Use local HD movies", "restoredmovies", 1, 0},
+#endif
     {CB_SS, 1, L"Keep the pointer inside the game (F10)", "mouselock", 1, 1},
     {CB_SS, 2, L"Use local sound replacements", "restoredsound", 1, 0},
 };

@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "ci_movies.h"
 
 /* RAD's struct, as smack.h lays it out (the game reads +4, +8, +0xC, +0x68, +0x6C, +0x374, +0x380-0x38C) */
 typedef struct Smack {
@@ -38,6 +39,7 @@ typedef struct Smack {
 typedef struct smk {
     Smack s;                    /* first: the game's pointer is ours */
     cb_smk *v;
+    ci_movie *movie;
     BYTE *file;
     int yscale;                 /* 1, or 2 for interlaced / doubled */
     BYTE *buf;                  /* SmackToBuffer */
@@ -57,10 +59,12 @@ int ci_smack_old_layout;
 
 /* --- the interlaced cinematics' look: line doubling (default) or the original's black lines -------------- */
 
+static int g_movies;
 static volatile LONG g_orig_lines;               /* 1 = every other line left as the buffer had it (black) */
 
 void ci_video_settings_load(void)
 {
+    g_movies = ci_setting_get("restoredmovies", 0) != 0;
     g_orig_lines = ci_setting_get("interlaced", 0) != 0;
     lg("settings: cinematics %s (F9 switches)", g_orig_lines ? "interlaced as the original" : "line-doubled");
 }
@@ -88,6 +92,13 @@ static void advance(smk *m)
     uint32_t i = m->v->cur;
     int newpal = i < m->v->frames && ((m->v->frm_flags[i] & 1) || i == 0);
     if (cb_smk_next(m->v) < 0) lg("smack: frame %u didn't decode", (unsigned)i);
+    /* Decode into the idle slot while the previous picture is still on screen.
+     * Frame zero is ready before the sound and the movie clock start. */
+    if (m->movie && !movie_decode(m->movie, i)) {
+        lg("local movie: playback stopped at frame %lu, keeping disc picture", (DWORD)i);
+        movie_close(m->movie);
+        m->movie = NULL;
+    }
     if (m->snd && m->v->audio[0]) ci_stream_push(m->snd, m->v->audio[0], m->v->audio_samples[0]);
     m->s.NewPalette = (DWORD)newpal;
     if (newpal) take_palette(m);
@@ -159,6 +170,8 @@ void *WINAPI ci_SmackOpen(const char *name, DWORD flags, DWORD extra)
                             (v->track[i].bits == 16 ? 0x20000000u : 0) | (v->track[i].channels == 2 ? 0x10000000u : 0)) : 0;
     }
     m->s.OpenFlags = flags;
+    if (g_movies && (v->width == 640 || (v->width == 320 && v->height == 240)) && !(v->flags & 1))
+        m->movie = movie_open(d, n);
     m->sound_on = 1;
     m->vol = 1.0f;
     if (v->track[0].rate) m->snd = ci_stream_new((int)v->track[0].rate, v->track[0].channels, v->track[0].bits);
@@ -174,6 +187,7 @@ void WINAPI ci_SmackClose(void *p)
 {
     smk *m = p;
     if (!m) return;
+    movie_close(m->movie);
     ci_stream_free(m->snd);
     cb_smk_close(m->v);
     free(m->file);
@@ -242,6 +256,10 @@ DWORD WINAPI ci_SmackSoundOnOff(void *p, DWORD on)
 DWORD WINAPI ci_SmackGoto(void *p, DWORD frame)
 {
     smk *m = p;
+    if (m->movie && (frame || m->movie->next > 1)) {
+        movie_close(m->movie);           /* a non-sequential seek stays on the disc */
+        m->movie = NULL;
+    }
     cb_smk_rewind(m->v);
     ci_stream_clear(m->snd);
     if (frame >= m->s.Frames) frame = m->s.Frames ? m->s.Frames - 1 : 0;
@@ -292,6 +310,7 @@ DWORD WINAPI ci_SmackDoFrame(void *p)
             else memcpy(o, in, w);
         }
     }
+    if (m->movie) movie_draw(m->movie, m->yscale == 1 || dbl);
     /* CI_SMKTIME=1 (tests): every 75 frames, how late frames were shown and how much sound is queued */
     static int timing = -1, late_max, late_n, shown;
     if (timing < 0) timing = getenv("CI_SMKTIME") != NULL;

@@ -307,6 +307,68 @@ void ci_record_stop(void)
     WaitForSingleObject(g_rec_thread, 10000);
 }
 
+/* Only the final presentation changes. Game reads, test shots and saved
+ * primary surfaces still see the exact pixels produced by the game. */
+static const void *movie_owner;
+static const BYTE *movie_pixels;
+static DWORD movie_width, movie_height;
+
+void ci_present_movie(const void *owner, const BYTE *rgb, DWORD width, DWORD height)
+{
+    cs_init();
+    EnterCriticalSection(&g_cs);
+    if (rgb || owner == movie_owner) {
+        movie_owner = rgb ? owner : NULL;
+        movie_pixels = rgb;
+        movie_width = width;
+        movie_height = height;
+        InterlockedExchange(&g_dirty, 1);
+    }
+    LeaveCriticalSection(&g_cs);
+}
+
+/* Preserve the encoded composition. The 640 x 344 and 640 x 348 movies
+ * can use the sides of a wide window without stretching the 4:3 game. */
+static RECT movie_fit(int cw, int ch, int w, int h)
+{
+    RECT r;
+    int dw = cw, dh = (cw * h + w / 2) / w;
+    if (dh > ch) {
+        dh = ch;
+        dw = (ch * w + h / 2) / h;
+    }
+    r.left = (cw - dw) / 2; r.right = r.left + dw;
+    r.top = (ch - dh) / 2; r.bottom = r.top + dh;
+    return r;
+}
+
+static int draw_movie(HDC dc, const RECT *client)
+{
+    static RECT previous;
+    if (!movie_pixels) {
+        if (previous.right) {
+            FillRect(dc, client, (HBRUSH)GetStockObject(BLACK_BRUSH));
+            previous.right = 0;
+        }
+        return 0;
+    }
+    RECT r = movie_fit(client->right, client->bottom, (int)movie_width, (int)movie_height);
+    if (memcmp(&r, &previous, sizeof r)) {
+        FillRect(dc, client, (HBRUSH)GetStockObject(BLACK_BRUSH));
+        previous = r;
+    }
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = (LONG)movie_width;
+    bi.bmiHeader.biHeight = -(LONG)movie_height;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    SetStretchBltMode(dc, HALFTONE);
+    int rows = StretchDIBits(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                             0, 0, (int)movie_width, (int)movie_height, movie_pixels, &bi, DIB_RGB_COLORS, SRCCOPY);
+    return rows > 0;
+}
+
 static DWORD WINAPI presenter(void *arg)
 {
     UNUSED(arg);
@@ -327,6 +389,11 @@ static DWORD WINAPI presenter(void *arg)
         if (!dc) continue;
         if (resized) FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
         EnterCriticalSection(&g_cs);
+        if (!d->primary || draw_movie(dc, &r)) {
+            LeaveCriticalSection(&g_cs);
+            ReleaseDC(w, dc);
+            continue;
+        }
         surf *p = d->primary;
         surface_info(&bi, p, d->dpal);
         SetStretchBltMode(dc, COLORONCOLOR);
