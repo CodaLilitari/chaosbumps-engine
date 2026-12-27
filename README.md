@@ -1,10 +1,14 @@
 # ChaosBumps Engine
 
 > **Four-game test branch**
-> This fork combines the [Chaos Island changes](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/2) and [CIHost test controls](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/1) merged upstream with
-> [Small Soldiers](doc/smallsoldiers.md), [opt-in local sound replacements](doc/restoring-sound.md)
-> and the [Windows playtest MCP server](doc/playtest.md). Build the game hosts from this branch.
-> You can play normally without Python, a test session or a sound bank.
+> Build the hosts from this branch to try [Small Soldiers](doc/smallsoldiers.md) and the
+> [Chaos Island changes](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/2).
+> The [CIHost input controls](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/1) and Chaos Island fixes have also been merged upstream.
+>
+> **Optional tools in this fork**
+> Prepare [HD movies on Windows](doc/restoring-movies.md) or [short sound effects](doc/restoring-sound.md)
+> from your own discs, or run a [private playtest session on Windows](doc/playtest.md).
+> These options start off. Normal play needs no Python, model files or extra media.
 
 This source tree supports four DreamWorks Interactive games from your own discs. It comes with a
 launcher in the style of a Windows 95 game compilation, which adds the games from their discs, disc images, or folders.
