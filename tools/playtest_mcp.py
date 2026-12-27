@@ -39,8 +39,9 @@ def tool(name, text, props=None, *mandatory):
     return {"name": name, "description": text, "inputSchema": obj(props or {}, *mandatory)}
 
 
-ACTION = obj({"type": {"type": "string", "enum": POINTER + KEYS + OTHER + ("press", "move")},
+ACTION = obj({"type": {"type": "string", "enum": POINTER + KEYS + OTHER + ("press", "move", "drag")},
               "x": integer(0, 639), "y": integer(0, 479), "vk": integer(1, 255),
+              "end_x": integer(0, 639), "end_y": integer(0, 479),
               "dx": integer(-320, 320), "dy": integer(-240, 240), "duration_ms": integer(1, 2000),
               "wait_ms": integer(0, 10000)}, "type")
 TOOLS = [
@@ -50,9 +51,10 @@ TOOLS = [
     tool("playtest_step", "Send game inputs in order, then return a frame. Pointer actions take x,y "
          "from the top left. key taps a Windows vk (27 is Escape). hold/release set the game's "
          "polled vk state until changed or stopped. wait_ms follows each "
-         "action, default 200. A wait requires wait_ms. Mutant also accepts press (vk, duration_ms "
+         "action, default 200. A wait requires wait_ms. In Chaos Island and Small Soldiers use "
+         "drag (x, y, end_x, end_y) to select a group. Mutant also accepts press (vk, duration_ms "
          "for walking) and move (raw dx, dy). HorrorLand accepts click, hover, key, hold, release "
-         "and wait. At most 30 seconds of waits and presses per batch.",
+         "and wait. At most 30 seconds of waits, presses and drags (370 ms each) per batch.",
          {"actions": {"type": "array", "items": ACTION, "minItems": 1, "maxItems": 32}}, "actions"),
     tool("playtest_stop", "Close this test host. Start again to reuse the test saves in this session."),
 ]
@@ -87,9 +89,12 @@ def commands(actions, game="ci"):
         op = item["type"]
         if op in ("press", "move") and game != "mu":
             raise ValueError("Only Mutant uses press and move.")
+        if op == "drag" and game not in ("ci", "ss"):
+            raise ValueError("Only Chaos Island and Small Soldiers support drag.")
         if game == "hl" and op in ("right", "double", "blur", "focus"):
             raise ValueError("Use click, hover, key, hold, release or wait in HorrorLand.")
         need = ({"x", "y"} if op in POINTER else {"vk"} if op in KEYS else
+                {"x", "y", "end_x", "end_y"} if op == "drag" else
                 {"dx", "dy"} if op == "move" else {"vk", "duration_ms"} if op == "press" else set())
         if item.keys() - {"type", "wait_ms"} != need or (op == "wait" and "wait_ms" not in item):
             raise ValueError("Wrong fields for " + op + ". Check playtest_step for the required fields.")
@@ -99,6 +104,9 @@ def commands(actions, game="ci"):
         line = op
         if op in POINTER:
             line += " {x} {y}".format(**item)
+        elif op == "drag":
+            line += " {x} {y} {end_x} {end_y}".format(**item)
+            total += 370  # playtest_drag waits 60 + 70 + 8 * 30 ms in the host.
         elif op in KEYS:
             line += " {vk}".format(**item)
         elif op == "press":
@@ -177,6 +185,8 @@ class Session:
             actions = ("click", "hover", *KEYS, "wait")
         elif self.kind == "mu":
             actions += ("move", "press")
+        else:
+            actions += ("drag",)
         tools = copy.deepcopy(TOOLS)
         for tool in tools:
             if tool["name"] == "playtest_start":
@@ -184,6 +194,9 @@ class Session:
             if tool["name"] == "playtest_step":
                 item = tool["inputSchema"]["properties"]["actions"]["items"]
                 item["properties"]["type"]["enum"] = actions
+                if "drag" not in actions:
+                    for field in ("end_x", "end_y"):
+                        del item["properties"][field]
                 if self.kind != "mu":
                     for field in ("dx", "dy", "duration_ms"):
                         del item["properties"][field]
@@ -250,7 +263,7 @@ def respond(req, session):
         version = params.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
                   "capabilities": {"tools": {}},
-                  "serverInfo": {"name": "chaosbumps-playtest", "version": "1.1.0"}}
+                  "serverInfo": {"name": "chaosbumps-playtest", "version": "1.2.0"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
