@@ -4,6 +4,7 @@
 > Build the hosts from this branch to try [Small Soldiers](doc/smallsoldiers.md) and the
 > [Chaos Island changes](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/2).
 > The [CIHost input controls](https://github.com/cyberpunkgothic/chaosbumps-engine/pull/1) and Chaos Island fixes have also been merged upstream.
+> See the [campaign playtest results](doc/campaigns.md) for verified wins and save reload checks.
 >
 > **Optional tools in this fork**
 > Prepare [HD movies on Windows](doc/restoring-movies.md) or [short sound effects](doc/restoring-sound.md)

@@ -88,4 +88,6 @@ for the old DirectX warning dialogs
 remain unresolved in that emulator. The host supplies the driver settings and
 these dialogs were never called in the tests.
 
-Later objectives, other CD editions and macOS still need testing.
+The [campaign log](campaigns.md) covers eight Commando Elite victories and
+the start of Transmission Tune-In. The remaining missions, other CD editions
+and macOS still need testing.
